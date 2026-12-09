@@ -299,21 +299,17 @@ func (s *Server) getSourcesPageCtrl(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data) //nolint:gosec // html/template escapes source names and URLs
 }
 
-// youtubeSourcePageURL only links sources that can be browsed using the local YouTube store.
-// Ordinary RSS source URLs are configuration inputs and must not be exposed on this page.
+// youtubeSourcePageURL links a local YouTube channel source to its page, and returns empty for any
+// other source, since upstream RSS URLs are configuration inputs that may carry credentials.
 func (s *Server) youtubeSourcePageURL(feedName string, source config.Source) string {
-	base, err := url.Parse(s.Conf.System.BaseURL)
-	if err != nil || base.Host == "" {
-		return ""
-	}
-	upstream, err := url.Parse(source.URL)
-	if err != nil || !strings.EqualFold(upstream.Host, base.Host) || !strings.EqualFold(upstream.Scheme, base.Scheme) {
-		return ""
-	}
-	basePath := strings.TrimRight(base.Path, "/")
+	sysBase := strings.TrimRight(s.Conf.System.BaseURL, "/")
+	ytBase := strings.TrimRight(s.Conf.YouTube.BaseURL, "/")
 	for _, channel := range s.Conf.YouTube.Channels {
-		if channel.ID != "" && channel.Name == source.Name && upstream.Path == basePath+"/yt/rss/"+channel.ID {
-			return strings.TrimRight(s.Conf.System.BaseURL, "/") + "/feed/" + url.PathEscape(feedName) + "/source/" + url.PathEscape(channel.Name)
+		if channel.ID == "" || channel.Name != source.Name {
+			continue
+		}
+		if source.URL == sysBase+"/yt/rss/"+channel.ID || source.URL == ytBase+"/"+channel.ID+".xml" {
+			return sysBase + "/feed/" + url.PathEscape(feedName) + "/source/" + url.PathEscape(channel.Name)
 		}
 	}
 	return ""

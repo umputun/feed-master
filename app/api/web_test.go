@@ -186,12 +186,15 @@ func TestServer_getSourcesPageCtrl(t *testing.T) {
 					{Name: "Радио-Т", URL: privateRSS},
 					{Name: youtubeName, URL: "https://feed.example.com/yt/rss/channel1"},
 					{Name: youtubeName, URL: "https://other.example.com/yt/rss/channel1"},
+					{Name: "Worker channel", URL: "https://worker.example.com/yt/media/channel2.xml"},
+					{Name: "Worker channel", URL: "https://worker.example.com/yt/media/channel3.xml"},
 				},
 			},
 		},
 	}
 	conf.System.BaseURL = "https://feed.example.com"
-	conf.YouTube.Channels = []youtube.FeedInfo{{ID: "channel1", Name: youtubeName}}
+	conf.YouTube.BaseURL = "https://worker.example.com/yt/media"
+	conf.YouTube.Channels = []youtube.FeedInfo{{ID: "channel1", Name: youtubeName}, {ID: "channel2", Name: "Worker channel"}}
 	ytStore := &mocks.YoutubeStoreMock{LoadFunc: func(id string, _ int) ([]ytfeed.Entry, error) {
 		assert.Equal(t, "channel1", id)
 		return []ytfeed.Entry{{Title: "YouTube episode", Published: time.Now()}}, nil
@@ -203,15 +206,16 @@ func TestServer_getSourcesPageCtrl(t *testing.T) {
 	router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/feed/feed1/sources", http.NoBody))
 	require.Equal(t, http.StatusOK, resp.Code)
 	body := resp.Body.String()
-	assert.Contains(t, body, "3 sources")
+	assert.Contains(t, body, "5 sources")
 	assert.Contains(t, body, "Радио-Т")
 	assert.Contains(t, html.UnescapeString(body), youtubeName)
 	assert.NotContains(t, body, "private.example.com")
 	assert.NotContains(t, body, "private-token")
 	assert.NotContains(t, body, "other.example.com")
-	assert.Equal(t, 1, strings.Count(body, `href="https://feed.example.com/feed/feed1/source/`))
+	assert.Equal(t, 2, strings.Count(body, `href="https://feed.example.com/feed/feed1/source/`))
+	assert.Contains(t, body, `href="https://feed.example.com/feed/feed1/source/Worker%20channel"`)
+	assert.NotContains(t, body, "worker.example.com")
 
-	// Follow the actual rendered href through the router, including the Cyrillic name and plus sign.
 	_, tail, ok := strings.Cut(body, `href="https://feed.example.com/feed/feed1/source/`)
 	require.True(t, ok)
 	name, _, ok := strings.Cut(tail, `"`)
