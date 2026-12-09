@@ -86,6 +86,7 @@ Config loaded from YAML (see _example/etc/):
 - `feeds`: Named feed configurations with sources, filters, notifications
 - `youtube`: Channel definitions, download settings, file locations
 - `system`: Update intervals, limits, base URL
+- Production YouTube sources point at the local RSS files as `youtube.base_url/<channel-id>.xml` (`https://worker.feed-master.com/yt/media/<id>.xml`), not the `system.base_url/yt/rss/<id>` form used in `_example/etc/fm-yt*.yml`. Code that recognizes local YouTube sources must accept both forms.
 
 ## Dependencies
 
