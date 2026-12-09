@@ -2,6 +2,10 @@ module github.com/umputun/feed-master
 
 go 1.26
 
+// keep listeners on plain TCP: Go enables Multipath TCP on Linux listen sockets by default since 1.24,
+// and the demonstrated CVE-2026-98432 exploit goes through MPTCP; GODEBUG=multipathtcp=2 at run time restores it
+godebug multipathtcp=0
+
 require (
 	github.com/ChimeraCoder/anaconda v2.0.0+incompatible
 	github.com/bogem/id3v2/v2 v2.1.4
