@@ -10,9 +10,7 @@ added: 2026-09-19
 calls it as `if err := p.Do(context.Background()); err != nil`, and `context.Background()` never cancels,
 so `Do` never returns at all and the `[ERROR] processor failed` log below it is dead code.
 
-golangci-lint v2.13 reports this as `SA4023: this comparison is always true` at `app/main.go:93:41`. The
-CI pin is v2.12, which does not carry the check, so nothing fails today. It will surface on the next pin
-bump.
+The current CI pin, golangci-lint v2.15.0, reports no issues at `app/main.go:93`.
 
 `youtube.Service.Do` at `app/main.go:144` has the same shape, called with `context.TODO()`.
 
