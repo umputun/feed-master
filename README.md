@@ -67,7 +67,7 @@ youtube: # youtube configuration, optional
       - {id: PLZVQqcKxEn_6YaOniJmxATjODSVUbbMkd, name: "Точка", type: "playlist", lang: "ru-ru", filter: {include: "ТОЧКА", exclude: "STAR'цы Live"}} 
   ytdlp_update: 
     interval: 24h # update interval for yt-dlp. If not set, only force_on_startup can trigger an update 
-    command: "pip3 install --break-system-packages -U yt-dlp" # update yt-dlp command
+    command: "pip3 install --break-system-packages -U yt-dlp" # update yt-dlp command. In docker it updates for the app user, check with: docker exec -u app <container> yt-dlp --version
     force_on_startup: true # force yt-dlp update on startup, before the first channel processing. Default: false
 
 system: # system configuration
