@@ -50,13 +50,13 @@ type Server struct {
 type YoutubeSvc interface {
 	RSSFeed(cinfo youtube.FeedInfo) (string, error)
 	StoreRSS(chanID, rss string) error
-	RemoveEntry(entry ytfeed.Entry) error
+	RemoveEntry(entry ytfeed.Entry) (bool, error)
 }
 
 // Store provides access to feed data
 type Store interface {
 	Load(fmFeed string, maxItems int, skipJunk bool) ([]feed.Item, error)
-	Remove(fmFeed string, guid string) error
+	Remove(fmFeed string, guid string) (bool, error)
 }
 
 // YoutubeStore provides access to YouTube channel data
@@ -323,26 +323,40 @@ func (s *Server) regenerateRSSCtrl(w http.ResponseWriter, r *http.Request) {
 	rest.RenderJSON(w, rest.JSON{"status": "ok", "feeds": len(s.Conf.YouTube.Channels)})
 }
 
-// DELETE /yt/entry/{channel}/{video} - deletes entry from youtube channel and videoID
+// DELETE /yt/entry/{channel}/{video} - deletes entry from youtube channel and combined feeds.
+// video is either the video id or the full guid from the channel's rss, i.e. channel::video
 func (s *Server) removeEntryCtrl(w http.ResponseWriter, r *http.Request) {
 	channelID := r.PathValue("channel")
-	videoID := r.PathValue("video")
+	videoID := strings.TrimPrefix(r.PathValue("video"), channelID+"::")
+	entry := ytfeed.Entry{ChannelID: channelID, VideoID: videoID}
 
 	// remove from youtube store (and delete audio file)
-	if err := s.YoutubeSvc.RemoveEntry(ytfeed.Entry{ChannelID: channelID, VideoID: videoID}); err != nil {
+	removed, err := s.YoutubeSvc.RemoveEntry(entry)
+	if err != nil {
 		rest.SendErrorJSON(w, r, log.Default(), http.StatusInternalServerError, err, "failed to remove entry")
 		return
 	}
 
-	// remove from proc store (combined feed) - GUID format is "channelID::videoID"
-	guid := channelID + "::" + videoID
+	// remove from proc store (combined feed), even if youtube store has no such entry
+	var feedErr error
 	for _, feedName := range s.feeds() {
-		if err := s.Store.Remove(feedName, guid); err != nil {
-			// "not found" errors are expected - item may not exist in this feed
-			if !strings.Contains(err.Error(), "not found") {
-				log.Printf("[WARN] failed to remove %s from %s: %v", guid, feedName, err)
-			}
+		ok, err := s.Store.Remove(feedName, entry.UID())
+		if err != nil {
+			log.Printf("[WARN] failed to remove %s from %s: %v", entry.UID(), feedName, err)
+			feedErr = err
+			continue
 		}
+		removed = removed || ok
+	}
+
+	if !removed && feedErr != nil {
+		rest.SendErrorJSON(w, r, log.Default(), http.StatusInternalServerError, feedErr, "failed to remove entry")
+		return
+	}
+	if !removed {
+		rest.SendErrorJSON(w, r, log.Default(), http.StatusNotFound,
+			fmt.Errorf("no entry %s", entry.UID()), "entry not found")
+		return
 	}
 
 	rest.RenderJSON(w, rest.JSON{"status": "ok", "removed": videoID})

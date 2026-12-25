@@ -18,7 +18,7 @@ import (
 //			LoadFunc: func(fmFeed string, maxItems int, skipJunk bool) ([]feed.Item, error) {
 //				panic("mock out the Load method")
 //			},
-//			RemoveFunc: func(fmFeed string, guid string) error {
+//			RemoveFunc: func(fmFeed string, guid string) (bool, error) {
 //				panic("mock out the Remove method")
 //			},
 //		}
@@ -32,7 +32,7 @@ type StoreMock struct {
 	LoadFunc func(fmFeed string, maxItems int, skipJunk bool) ([]feed.Item, error)
 
 	// RemoveFunc mocks the Remove method.
-	RemoveFunc func(fmFeed string, guid string) error
+	RemoveFunc func(fmFeed string, guid string) (bool, error)
 
 	// calls tracks calls to the methods.
 	calls struct {
@@ -98,7 +98,7 @@ func (mock *StoreMock) LoadCalls() []struct {
 }
 
 // Remove calls RemoveFunc.
-func (mock *StoreMock) Remove(fmFeed string, guid string) error {
+func (mock *StoreMock) Remove(fmFeed string, guid string) (bool, error) {
 	if mock.RemoveFunc == nil {
 		panic("StoreMock.RemoveFunc: method is nil but Store.Remove was just called")
 	}

@@ -3,9 +3,14 @@ package youtube
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
 
+	rssfeed "github.com/umputun/feed-master/app/feed"
 	ytfeed "github.com/umputun/feed-master/app/youtube/feed"
 	"github.com/umputun/feed-master/app/youtube/store"
 
@@ -426,6 +432,29 @@ func TestService_RSSFeed(t *testing.T) {
 	assert.Contains(t, res, `<media:thumbnail url="http://example.com/thumb.jpg"></media:thumbnail>`)
 }
 
+func TestService_RSSFeedNoEntries(t *testing.T) {
+	storeSvc := &mocks.StoreServiceMock{LoadFunc: func(string, int) ([]ytfeed.Entry, error) { return nil, nil }}
+	svc := Service{Store: storeSvc, KeepPerChannel: 10}
+
+	res, err := svc.RSSFeed(FeedInfo{ID: "channel1", Name: "name1", Language: "en", Type: ytfeed.FTChannel})
+	require.NoError(t, err)
+	assert.NotContains(t, res, "<item>")
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(res)) }))
+	defer ts.Close()
+	rss, err := rssfeed.Parse(ts.URL)
+	require.NoError(t, err)
+	assert.Equal(t, "name1", rss.Title)
+	assert.Equal(t, "en", rss.Language)
+	assert.Equal(t, "https://www.youtube.com/channel/channel1", rss.Link)
+	assert.NotEmpty(t, rss.PubDate)
+	assert.Empty(t, rss.ItemList)
+
+	res, err = svc.RSSFeed(FeedInfo{ID: "list1", Name: "name1", Type: ytfeed.FTPlaylist})
+	require.NoError(t, err)
+	assert.Contains(t, res, "<link>https://www.youtube.com/playlist?list=list1</link>")
+}
+
 func TestService_RSSFeedPlayList(t *testing.T) {
 	storeSvc := &mocks.StoreServiceMock{
 		LoadFunc: func(string, int) ([]ytfeed.Entry, error) {
@@ -715,142 +744,187 @@ func TestService_newestEntry(t *testing.T) {
 }
 
 func TestService_RemoveEntry(t *testing.T) {
-	t.Run("removes entry and deletes file", func(t *testing.T) {
-		tempDir := t.TempDir()
-		audioFile := filepath.Join(tempDir, "test-audio.mp3")
-		err := os.WriteFile(audioFile, []byte("test audio content"), 0o600)
-		require.NoError(t, err)
+	dir := t.TempDir()
+	notEmptyDir := filepath.Join(dir, "sub")
+	require.NoError(t, os.MkdirAll(filepath.Join(notEmptyDir, "x"), 0o700))
+	audioFile := filepath.Join(dir, "audio.mp3")
 
-		storeSvc := &mocks.StoreServiceMock{
-			LoadFunc: func(channelID string, _ int) ([]ytfeed.Entry, error) {
-				if channelID == "chan1" {
-					return []ytfeed.Entry{
-						{ChannelID: "chan1", VideoID: "vid1", Title: "title1", File: audioFile},
-						{ChannelID: "chan1", VideoID: "vid2", Title: "title2", File: "/other/file.mp3"},
-					}, nil
-				}
-				return nil, nil
-			},
-			ResetProcessedFunc: func(ytfeed.Entry) error { return nil },
-			RemoveFunc:         func(ytfeed.Entry) error { return nil },
+	tests := []struct {
+		name     string
+		files    []string
+		resetErr error
+		storeErr error
+		removed  bool
+		err      string
+		gone     bool
+	}{
+		{name: "removes entry and file", files: []string{audioFile}, removed: true, gone: true},
+		{name: "several records of the same file", files: []string{audioFile, audioFile}, removed: true, gone: true},
+		{name: "missing file", files: []string{filepath.Join(dir, "nope.mp3")}, removed: true},
+		{name: "empty file path", files: []string{""}, removed: true},
+		{name: "no such entry", files: nil, removed: false},
+		{name: "failed file does not stop the rest", files: []string{notEmptyDir, audioFile}, removed: true, gone: true,
+			err: "failed to remove file " + notEmptyDir},
+		{name: "store failed", storeErr: errors.New("oh my"), err: "failed to remove entry vid1: oh my"},
+		{name: "reset failed", resetErr: errors.New("oh my"), err: "failed to reset processed entry vid1: oh my"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(audioFile, []byte("audio"), 0o600))
+			storeSvc := &mocks.StoreServiceMock{
+				ResetProcessedFunc: func(ytfeed.Entry) error { return tt.resetErr },
+				RemoveFunc:         func(ytfeed.Entry) ([]string, error) { return tt.files, tt.storeErr },
+			}
+			svc := Service{Store: storeSvc}
+			entry := ytfeed.Entry{ChannelID: "chan1", VideoID: "vid1"}
+
+			removed, err := svc.RemoveEntry(entry)
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.removed, removed)
+
+			_, statErr := os.Stat(audioFile)
+			assert.Equal(t, tt.gone, os.IsNotExist(statErr))
+
+			require.Len(t, storeSvc.ResetProcessedCalls(), 1)
+			assert.Equal(t, entry, storeSvc.ResetProcessedCalls()[0].Entry)
+			if tt.resetErr != nil {
+				assert.Empty(t, storeSvc.RemoveCalls())
+				return
+			}
+			require.Len(t, storeSvc.RemoveCalls(), 1)
+			assert.Equal(t, entry, storeSvc.RemoveCalls()[0].Entry)
+		})
+	}
+}
+
+func TestService_RemoveEntrySavedRSS(t *testing.T) {
+	setup := func(t *testing.T) (svc *Service, rssFile string) {
+		t.Helper()
+		db, err := bolt.Open(filepath.Join(t.TempDir(), "test.db"), 0o600, &bolt.Options{Timeout: time.Second})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		st := &store.BoltDB{DB: db}
+		for i, id := range []string{"vid1", "vid2", "vid3"} {
+			ts := time.Date(2026, time.March, 1+i, 0, 0, 0, 0, time.UTC)
+			_, err = st.Save(ytfeed.Entry{ChannelID: "chan1", VideoID: id, Title: id, Published: ts})
+			require.NoError(t, err)
+			_, err = st.Save(ytfeed.Entry{ChannelID: "unconfigured", VideoID: id, Title: id, Published: ts})
+			require.NoError(t, err)
 		}
+		rssDir := filepath.Join(t.TempDir(), "rss")
+		svc = &Service{
+			Store: st, KeepPerChannel: 1, RSSFileStore: RSSFileStore{Enabled: true, Location: rssDir},
+			Feeds: []FeedInfo{{ID: "chan1", Name: "name1", Keep: 5}, {ID: "unused", Name: "name2"}},
+		}
+		return svc, filepath.Join(rssDir, "chan1.xml")
+	}
 
-		svc := Service{Store: storeSvc, KeepPerChannel: 10}
-
-		err = svc.RemoveEntry(ytfeed.Entry{ChannelID: "chan1", VideoID: "vid1"})
+	readRSS := func(t *testing.T, rssFile string) string {
+		t.Helper()
+		data, err := fs.ReadFile(os.DirFS(filepath.Dir(rssFile)), filepath.Base(rssFile))
 		require.NoError(t, err)
+		return string(data)
+	}
 
-		// verify file was deleted
-		_, err = os.Stat(audioFile)
-		assert.True(t, os.IsNotExist(err), "audio file should be deleted")
-
-		// verify store methods were called
-		require.Len(t, storeSvc.LoadCalls(), 1)
-		assert.Equal(t, "chan1", storeSvc.LoadCalls()[0].ChannelID)
-		assert.Equal(t, 10, storeSvc.LoadCalls()[0].MaX, "should use global KeepPerChannel for unknown channel")
-		require.Len(t, storeSvc.ResetProcessedCalls(), 1)
-		assert.Equal(t, "vid1", storeSvc.ResetProcessedCalls()[0].Entry.VideoID)
-		require.Len(t, storeSvc.RemoveCalls(), 1)
-		assert.Equal(t, "vid1", storeSvc.RemoveCalls()[0].Entry.VideoID)
+	t.Run("removed entry leaves the file", func(t *testing.T) {
+		svc, rssFile := setup(t)
+		removed, err := svc.RemoveEntry(ytfeed.Entry{ChannelID: "chan1", VideoID: "vid2"})
+		require.NoError(t, err)
+		assert.True(t, removed)
+		data := readRSS(t, rssFile)
+		assert.Contains(t, data, "<title>name1</title>")
+		assert.Contains(t, data, "chan1::vid1")
+		assert.NotContains(t, data, "chan1::vid2")
+		assert.Contains(t, data, "chan1::vid3")
 	})
 
-	t.Run("uses channel-specific keep limit", func(t *testing.T) {
-		tempDir := t.TempDir()
-		audioFile := filepath.Join(tempDir, "test-audio.mp3")
-		err := os.WriteFile(audioFile, []byte("test audio content"), 0o600)
-		require.NoError(t, err)
-
-		storeSvc := &mocks.StoreServiceMock{
-			LoadFunc: func(channelID string, maxItems int) ([]ytfeed.Entry, error) {
-				// only return entry if requested with correct keep limit
-				if channelID == "chan1" && maxItems >= 20 {
-					return []ytfeed.Entry{
-						{ChannelID: "chan1", VideoID: "vid1", Title: "title1", File: audioFile},
-					}, nil
-				}
-				return []ytfeed.Entry{}, nil
-			},
-			ResetProcessedFunc: func(ytfeed.Entry) error { return nil },
-			RemoveFunc:         func(ytfeed.Entry) error { return nil },
+	t.Run("last entry removed", func(t *testing.T) {
+		svc, rssFile := setup(t)
+		for _, id := range []string{"vid1", "vid2", "vid3"} {
+			_, err := svc.RemoveEntry(ytfeed.Entry{ChannelID: "chan1", VideoID: id})
+			require.NoError(t, err)
 		}
+		data := readRSS(t, rssFile)
+		assert.Contains(t, data, "<title>name1</title>")
+		assert.NotContains(t, data, "<item>")
+	})
 
+	t.Run("retry after a failed write", func(t *testing.T) {
+		svc, rssFile := setup(t)
+		require.NoError(t, os.MkdirAll(rssFile, 0o700))
+		removed, err := svc.RemoveEntry(ytfeed.Entry{ChannelID: "chan1", VideoID: "vid2"})
+		require.ErrorContains(t, err, "failed to save rss for name1")
+		assert.True(t, removed)
+
+		require.NoError(t, os.Remove(rssFile))
+		removed, err = svc.RemoveEntry(ytfeed.Entry{ChannelID: "chan1", VideoID: "vid2"})
+		require.NoError(t, err)
+		assert.False(t, removed)
+		data := readRSS(t, rssFile)
+		assert.NotContains(t, data, "chan1::vid2")
+	})
+
+	t.Run("parallel removals keep the latest", func(t *testing.T) {
+		var lock sync.Mutex
+		var loads int
+		left := []ytfeed.Entry{{ChannelID: "chan1", VideoID: "vid1"}, {ChannelID: "chan1", VideoID: "vid2"}}
+		firstLoaded, secondDone := make(chan struct{}), make(chan struct{})
+		storeSvc := &mocks.StoreServiceMock{
+			ResetProcessedFunc: func(ytfeed.Entry) error { return nil },
+			RemoveFunc: func(entry ytfeed.Entry) ([]string, error) {
+				lock.Lock()
+				defer lock.Unlock()
+				left = slices.DeleteFunc(slices.Clone(left), func(e ytfeed.Entry) bool { return e.VideoID == entry.VideoID })
+				return []string{""}, nil
+			},
+			LoadFunc: func(string, int) ([]ytfeed.Entry, error) {
+				lock.Lock()
+				res := left
+				loads++
+				first := loads == 1
+				lock.Unlock()
+				if first {
+					close(firstLoaded)
+					select {
+					case <-secondDone:
+					case <-time.After(100 * time.Millisecond):
+					}
+				}
+				return res, nil
+			},
+		}
+		rssDir := t.TempDir()
 		svc := Service{
-			Store:          storeSvc,
-			KeepPerChannel: 10,
-			Feeds: []FeedInfo{
-				{ID: "chan1", Name: "Channel 1", Keep: 20}, // channel has higher keep
-			},
+			Store: storeSvc, KeepPerChannel: 5, RSSFileStore: RSSFileStore{Enabled: true, Location: rssDir},
+			Feeds: []FeedInfo{{ID: "chan1", Name: "name1"}},
 		}
 
-		err = svc.RemoveEntry(ytfeed.Entry{ChannelID: "chan1", VideoID: "vid1"})
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, err := svc.RemoveEntry(ytfeed.Entry{ChannelID: "chan1", VideoID: "vid1"})
+			assert.NoError(t, err)
+		})
+		<-firstLoaded
+		_, err := svc.RemoveEntry(ytfeed.Entry{ChannelID: "chan1", VideoID: "vid2"})
 		require.NoError(t, err)
-
-		// verify file was deleted (proves we used correct keep limit)
-		_, err = os.Stat(audioFile)
-		assert.True(t, os.IsNotExist(err), "audio file should be deleted when using channel-specific keep")
-
-		// verify Load was called with channel's keep limit, not global
-		require.Len(t, storeSvc.LoadCalls(), 1)
-		assert.Equal(t, 20, storeSvc.LoadCalls()[0].MaX, "should use channel-specific Keep=20, not global KeepPerChannel=10")
+		close(secondDone)
+		wg.Wait()
+		assert.NotContains(t, readRSS(t, filepath.Join(rssDir, "chan1.xml")), "<item>")
 	})
 
-	t.Run("handles non-existent file gracefully", func(t *testing.T) {
-		storeSvc := &mocks.StoreServiceMock{
-			LoadFunc: func(channelID string, _ int) ([]ytfeed.Entry, error) {
-				return []ytfeed.Entry{
-					{ChannelID: "chan1", VideoID: "vid1", Title: "title1", File: "/non/existent/file.mp3"},
-				}, nil
-			},
-			ResetProcessedFunc: func(ytfeed.Entry) error { return nil },
-			RemoveFunc:         func(ytfeed.Entry) error { return nil },
-		}
-
-		svc := Service{Store: storeSvc, KeepPerChannel: 10}
-
-		// should not error when file doesn't exist
-		err := svc.RemoveEntry(ytfeed.Entry{ChannelID: "chan1", VideoID: "vid1"})
+	t.Run("no file for other channels", func(t *testing.T) {
+		svc, rssFile := setup(t)
+		removed, err := svc.RemoveEntry(ytfeed.Entry{ChannelID: "unconfigured", VideoID: "vid1"})
 		require.NoError(t, err)
-	})
-
-	t.Run("handles entry with empty file path", func(t *testing.T) {
-		storeSvc := &mocks.StoreServiceMock{
-			LoadFunc: func(channelID string, _ int) ([]ytfeed.Entry, error) {
-				return []ytfeed.Entry{
-					{ChannelID: "chan1", VideoID: "vid1", Title: "title1", File: ""},
-				}, nil
-			},
-			ResetProcessedFunc: func(ytfeed.Entry) error { return nil },
-			RemoveFunc:         func(ytfeed.Entry) error { return nil },
-		}
-
-		svc := Service{Store: storeSvc, KeepPerChannel: 10}
-
-		err := svc.RemoveEntry(ytfeed.Entry{ChannelID: "chan1", VideoID: "vid1"})
+		assert.True(t, removed)
+		removed, err = svc.RemoveEntry(ytfeed.Entry{ChannelID: "unused", VideoID: "vid1"})
 		require.NoError(t, err)
-	})
-
-	t.Run("handles entry not found in store", func(t *testing.T) {
-		storeSvc := &mocks.StoreServiceMock{
-			LoadFunc: func(channelID string, _ int) ([]ytfeed.Entry, error) {
-				return []ytfeed.Entry{
-					{ChannelID: "chan1", VideoID: "vid2", Title: "title2", File: "/some/file.mp3"},
-				}, nil
-			},
-			ResetProcessedFunc: func(ytfeed.Entry) error { return nil },
-			RemoveFunc:         func(ytfeed.Entry) error { return nil },
-		}
-
-		svc := Service{Store: storeSvc, KeepPerChannel: 10}
-
-		// should not error when entry not found - will proceed without file deletion
-		err := svc.RemoveEntry(ytfeed.Entry{ChannelID: "chan1", VideoID: "vid-not-found"})
-		require.NoError(t, err)
-
-		// verify store methods were still called even when entry not found in loaded entries
-		require.Len(t, storeSvc.LoadCalls(), 1)
-		require.Len(t, storeSvc.ResetProcessedCalls(), 1)
-		assert.Equal(t, "vid-not-found", storeSvc.ResetProcessedCalls()[0].Entry.VideoID)
-		require.Len(t, storeSvc.RemoveCalls(), 1)
-		assert.Equal(t, "vid-not-found", storeSvc.RemoveCalls()[0].Entry.VideoID)
+		assert.False(t, removed)
+		assert.NoDirExists(t, filepath.Dir(rssFile))
 	})
 }

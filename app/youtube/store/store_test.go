@@ -61,44 +61,72 @@ func TestStore_SaveAndLoad(t *testing.T) {
 }
 
 func TestStore_Remove(t *testing.T) {
-	tmpfile := filepath.Join(t.TempDir(), "test.db")
-	db, err := bolt.Open(tmpfile, 0o600, &bolt.Options{Timeout: 1 * time.Second})
-	require.NoError(t, err)
-
-	s := BoltDB{DB: db}
-
-	entry := feed.Entry{
-		ChannelID: "chan1",
-		VideoID:   "vid1",
-		Title:     "title1",
-		Published: time.Date(2022, time.March, 21, 16, 45, 22, 0, time.UTC),
+	ts := time.Date(2022, time.March, 21, 16, 45, 22, 0, time.UTC)
+	entries := []feed.Entry{
+		{ChannelID: "chan1", VideoID: "vid1", File: "f1.mp3", Published: ts},
+		{ChannelID: "chan1", VideoID: "vid2", File: "f2.mp3", Published: ts.Add(time.Hour)},
+		{ChannelID: "chan1", VideoID: "dup", File: "dup.mp3", Published: ts.Add(2 * time.Hour)},
+		{ChannelID: "chan1", VideoID: "nofile", Published: ts.Add(3 * time.Hour)},
+		{ChannelID: "chan1", VideoID: "dup", File: "dup.mp3", Published: ts.Add(4 * time.Hour)},
+		{ChannelID: "chan1", VideoID: "vid3", File: "f3.mp3", Published: ts.Add(5 * time.Hour)},
+		{ChannelID: "chan2", VideoID: "vid1", File: "other.mp3", Published: ts},
 	}
 
-	created, err := s.Save(entry)
-	require.NoError(t, err)
-	assert.True(t, created)
-
-	entry2 := feed.Entry{
-		ChannelID: "chan1",
-		VideoID:   "vid2",
-		Title:     "title2",
-		Published: time.Date(2022, time.March, 21, 17, 45, 22, 0, time.UTC),
+	tests := []struct {
+		name    string
+		channel string
+		video   string
+		files   []string
+		left    []string
+	}{
+		{"newest", "chan1", "vid3", []string{"f3.mp3"}, []string{"dup", "nofile", "dup", "vid2", "vid1"}},
+		{"middle", "chan1", "vid2", []string{"f2.mp3"}, []string{"vid3", "dup", "nofile", "dup", "vid1"}},
+		{"oldest", "chan1", "vid1", []string{"f1.mp3"}, []string{"vid3", "dup", "nofile", "dup", "vid2"}},
+		{"several records", "chan1", "dup", []string{"dup.mp3", "dup.mp3"}, []string{"vid3", "nofile", "vid2", "vid1"}},
+		{"empty file", "chan1", "nofile", []string{""}, []string{"vid3", "dup", "dup", "vid2", "vid1"}},
+		{"unknown video", "chan1", "nope", nil, []string{"vid3", "dup", "nofile", "dup", "vid2", "vid1"}},
+		{"unknown channel", "chan3", "vid1", nil, []string{"vid3", "dup", "nofile", "dup", "vid2", "vid1"}},
 	}
-	created, err = s.Save(entry2)
-	require.NoError(t, err)
-	assert.True(t, created)
 
-	res, err := s.Load("chan1", 100)
-	require.NoError(t, err)
-	assert.Len(t, res, 2)
-	assert.Equal(t, "vid2", res[0].VideoID)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, err := bolt.Open(filepath.Join(t.TempDir(), "test.db"), 0o600, &bolt.Options{Timeout: 1 * time.Second})
+			require.NoError(t, err)
+			defer db.Close()
+			s := BoltDB{DB: db}
+			for _, e := range entries {
+				created, saveErr := s.Save(e)
+				require.NoError(t, saveErr)
+				require.True(t, created)
+			}
 
-	err = s.Remove(feed.Entry{ChannelID: "chan1", VideoID: "vid2"})
-	require.NoError(t, err)
-	res, err = s.Load("chan1", 10)
-	require.NoError(t, err)
-	assert.Len(t, res, 1)
-	assert.Equal(t, "vid1", res[0].VideoID)
+			files, err := s.Remove(feed.Entry{ChannelID: tt.channel, VideoID: tt.video})
+			require.NoError(t, err)
+			assert.Equal(t, tt.files, files)
+
+			res, err := s.Load("chan1", 100)
+			require.NoError(t, err)
+			left := make([]string, 0, len(res))
+			for _, e := range res {
+				left = append(left, e.VideoID)
+			}
+			assert.Equal(t, tt.left, left)
+
+			res, err = s.Load("chan2", 100)
+			require.NoError(t, err)
+			assert.Len(t, res, 1)
+		})
+	}
+
+	t.Run("closed db", func(t *testing.T) {
+		db, err := bolt.Open(filepath.Join(t.TempDir(), "test.db"), 0o600, &bolt.Options{Timeout: 1 * time.Second})
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+		s := BoltDB{DB: db}
+		files, err := s.Remove(feed.Entry{ChannelID: "chan1", VideoID: "vid1"})
+		require.ErrorContains(t, err, "update store")
+		assert.Empty(t, files)
+	})
 }
 
 func TestStore_Exist(t *testing.T) {

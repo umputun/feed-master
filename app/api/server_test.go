@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -325,122 +326,85 @@ func TestServer_regenerateRSSCtrl(t *testing.T) {
 }
 
 func TestServer_removeEntryCtrl(t *testing.T) {
-	t.Run("removes from youtube and proc store", func(t *testing.T) {
-		yt := &mocks.YoutubeSvcMock{
-			RemoveEntryFunc: func(ytfeed.Entry) error { return nil },
+	hit := func(string) (bool, error) { return true, nil }
+	miss := func(string) (bool, error) { return false, nil }
+	fail := func(string) (bool, error) { return false, errors.New("oh my") }
+	hitFeed1 := func(fmFeed string) (bool, error) { return fmFeed == "feed1", nil }
+	hitFeed1Fail := func(fmFeed string) (bool, error) {
+		if fmFeed == "feed1" {
+			return true, nil
 		}
+		return false, errors.New("oh my")
+	}
 
-		store := &mocks.StoreMock{
-			RemoveFunc: func(fmFeed, guid string) error {
-				// simulate: feed1 has the entry, feed2 doesn't
-				if fmFeed == "feed2" {
-					return fmt.Errorf("item %s not found in %s", guid, fmFeed)
-				}
-				return nil
-			},
-		}
+	tests := []struct {
+		name      string
+		video     string
+		passwd    string
+		ytRemoved bool
+		ytErr     error
+		feed      func(fmFeed string) (bool, error)
+		status    int
+		videoID   string
+		feedCalls int
+	}{
+		{"youtube and one feed", "vid1", "123456", true, nil, hitFeed1, http.StatusOK, "vid1", 2},
+		{"youtube only", "vid1", "123456", true, nil, miss, http.StatusOK, "vid1", 2},
+		{"feeds only", "vid1", "123456", false, nil, hit, http.StatusOK, "vid1", 2},
+		{"nowhere", "vid1", "123456", false, nil, miss, http.StatusNotFound, "vid1", 2},
+		{"full guid", "chan1::vid1", "123456", true, nil, hit, http.StatusOK, "vid1", 2},
+		{"guid of another channel", "chan2::vid1", "123456", false, nil, miss, http.StatusNotFound, "chan2::vid1", 2},
+		{"youtube failed", "vid1", "123456", false, errors.New("oh my"), hit, http.StatusInternalServerError, "vid1", 0},
+		{"feeds failed, nothing removed", "vid1", "123456", false, nil, fail, http.StatusInternalServerError, "vid1", 2},
+		{"one feed failed, another removed", "vid1", "123456", false, nil, hitFeed1Fail, http.StatusOK, "vid1", 2},
+		{"wrong password", "vid1", "bad", true, nil, hit, http.StatusForbidden, "", 0},
+	}
 
-		s := Server{
-			Version:       "1.0",
-			TemplLocation: "../webapp/templates/*",
-			YoutubeSvc:    yt,
-			Store:         store,
-			Conf: config.Conf{
-				Feeds: map[string]config.Feed{
-					"feed1": {Title: "feed1"},
-					"feed2": {Title: "feed2"},
-				},
-			},
-			AdminPasswd: "123456",
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			yt := &mocks.YoutubeSvcMock{
+				RemoveEntryFunc: func(ytfeed.Entry) (bool, error) { return tt.ytRemoved, tt.ytErr },
+			}
+			store := &mocks.StoreMock{
+				RemoveFunc: func(fmFeed, _ string) (bool, error) { return tt.feed(fmFeed) },
+			}
+			s := Server{
+				Version:       "1.0",
+				TemplLocation: "../webapp/templates/*",
+				YoutubeSvc:    yt,
+				Store:         store,
+				Conf:          config.Conf{Feeds: map[string]config.Feed{"feed1": {}, "feed2": {}}},
+				AdminPasswd:   "123456",
+			}
+			ts := httptest.NewServer(s.router())
+			defer ts.Close()
 
-		ts := httptest.NewServer(s.router())
-		defer ts.Close()
+			req, err := http.NewRequest("DELETE", ts.URL+"/yt/entry/chan1/"+tt.video, http.NoBody)
+			require.NoError(t, err)
+			req.SetBasicAuth("admin", tt.passwd)
+			resp, err := ts.Client().Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			assert.Equal(t, tt.status, resp.StatusCode)
 
-		req, err := http.NewRequest("DELETE", ts.URL+"/yt/entry/chan1/vid1", bytes.NewBuffer(nil))
-		require.NoError(t, err)
-		req.SetBasicAuth("admin", "123456")
-		resp, err := ts.Client().Do(req)
-		require.NoError(t, err)
-		defer resp.Body.Close()
-		assert.Equal(t, http.StatusOK, resp.StatusCode)
-
-		// verify youtube service was called
-		require.Len(t, yt.RemoveEntryCalls(), 1)
-		assert.Equal(t, "chan1", yt.RemoveEntryCalls()[0].Entry.ChannelID)
-		assert.Equal(t, "vid1", yt.RemoveEntryCalls()[0].Entry.VideoID)
-
-		// verify store.Remove was called for each feed (directly, without Load)
-		require.Len(t, store.RemoveCalls(), 2)
-		// both feeds should be attempted with the same GUID
-		for _, call := range store.RemoveCalls() {
-			assert.Equal(t, "chan1::vid1", call.GUID)
-		}
-	})
-
-	t.Run("auth failure", func(t *testing.T) {
-		yt := &mocks.YoutubeSvcMock{
-			RemoveEntryFunc: func(ytfeed.Entry) error { return nil },
-		}
-
-		s := Server{
-			Version:       "1.0",
-			TemplLocation: "../webapp/templates/*",
-			YoutubeSvc:    yt,
-			Conf:          config.Conf{},
-			AdminPasswd:   "123456",
-		}
-
-		ts := httptest.NewServer(s.router())
-		defer ts.Close()
-
-		req, err := http.NewRequest("DELETE", ts.URL+"/yt/entry/chan1/vid1", bytes.NewBuffer(nil))
-		require.NoError(t, err)
-		req.SetBasicAuth("admin", "bad")
-		resp, err := ts.Client().Do(req)
-		require.NoError(t, err)
-		defer resp.Body.Close()
-		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
-	})
-
-	t.Run("no matching entry in proc store", func(t *testing.T) {
-		yt := &mocks.YoutubeSvcMock{
-			RemoveEntryFunc: func(ytfeed.Entry) error { return nil },
-		}
-
-		store := &mocks.StoreMock{
-			RemoveFunc: func(fmFeed, guid string) error {
-				// simulate: entry not found in any feed
-				return fmt.Errorf("item %s not found in %s", guid, fmFeed)
-			},
-		}
-
-		s := Server{
-			Version:       "1.0",
-			TemplLocation: "../webapp/templates/*",
-			YoutubeSvc:    yt,
-			Store:         store,
-			Conf: config.Conf{
-				Feeds: map[string]config.Feed{"feed1": {Title: "feed1"}},
-			},
-			AdminPasswd: "123456",
-		}
-
-		ts := httptest.NewServer(s.router())
-		defer ts.Close()
-
-		req, err := http.NewRequest("DELETE", ts.URL+"/yt/entry/chan1/vid1", bytes.NewBuffer(nil))
-		require.NoError(t, err)
-		req.SetBasicAuth("admin", "123456")
-		resp, err := ts.Client().Do(req)
-		require.NoError(t, err)
-		defer resp.Body.Close()
-		assert.Equal(t, http.StatusOK, resp.StatusCode)
-
-		// verify store.Remove was called (attempted) even though entry not found
-		require.Len(t, store.RemoveCalls(), 1)
-		assert.Equal(t, "chan1::vid1", store.RemoveCalls()[0].GUID)
-	})
+			if tt.status == http.StatusForbidden {
+				assert.Empty(t, yt.RemoveEntryCalls())
+				assert.Empty(t, store.RemoveCalls())
+				return
+			}
+			require.Len(t, yt.RemoveEntryCalls(), 1)
+			assert.Equal(t, ytfeed.Entry{ChannelID: "chan1", VideoID: tt.videoID}, yt.RemoveEntryCalls()[0].Entry)
+			require.Len(t, store.RemoveCalls(), tt.feedCalls)
+			for _, call := range store.RemoveCalls() {
+				assert.Equal(t, "chan1::"+tt.videoID, call.GUID)
+			}
+			if tt.status == http.StatusOK {
+				body, err := io.ReadAll(resp.Body)
+				require.NoError(t, err)
+				assert.JSONEq(t, `{"status":"ok","removed":"`+tt.videoID+`"}`, string(body))
+			}
+		})
+	}
 }
 
 func TestServer_configCtrl(t *testing.T) {

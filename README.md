@@ -148,7 +148,9 @@ The downloaded youtube audio files are served from the path of `youtube.base_url
 Both require Basic authentication, see above.
 
 - `POST /yt/rss/generate` - regenerate RSS feed for all youtube channels
-- `DELETE /yt/entry/{channel}/{video}` - delete youtube entry, remove associated audio file, and remove from combined feeds
+- `DELETE /yt/entry/{channel}/{video}` - delete youtube entry, remove associated audio file, update the saved RSS if the channel is in the config, and remove from combined feeds. `{video}` is the video ID or the full `<guid>` value from the channel's RSS (`channel::video`). Responds with 404 if there is no such entry
+
+A deleted entry can be downloaded again on the next update while its channel is still in the config.
 
 ## Web UI
 

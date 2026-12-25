@@ -19,7 +19,7 @@ import (
 //			RSSFeedFunc: func(cinfo youtube.FeedInfo) (string, error) {
 //				panic("mock out the RSSFeed method")
 //			},
-//			RemoveEntryFunc: func(entry ytfeed.Entry) error {
+//			RemoveEntryFunc: func(entry ytfeed.Entry) (bool, error) {
 //				panic("mock out the RemoveEntry method")
 //			},
 //			StoreRSSFunc: func(chanID string, rss string) error {
@@ -36,7 +36,7 @@ type YoutubeSvcMock struct {
 	RSSFeedFunc func(cinfo youtube.FeedInfo) (string, error)
 
 	// RemoveEntryFunc mocks the RemoveEntry method.
-	RemoveEntryFunc func(entry ytfeed.Entry) error
+	RemoveEntryFunc func(entry ytfeed.Entry) (bool, error)
 
 	// StoreRSSFunc mocks the StoreRSS method.
 	StoreRSSFunc func(chanID string, rss string) error
@@ -99,7 +99,7 @@ func (mock *YoutubeSvcMock) RSSFeedCalls() []struct {
 }
 
 // RemoveEntry calls RemoveEntryFunc.
-func (mock *YoutubeSvcMock) RemoveEntry(entry ytfeed.Entry) error {
+func (mock *YoutubeSvcMock) RemoveEntry(entry ytfeed.Entry) (bool, error) {
 	if mock.RemoveEntryFunc == nil {
 		panic("YoutubeSvcMock.RemoveEntryFunc: method is nil but YoutubeSvc.RemoveEntry was just called")
 	}

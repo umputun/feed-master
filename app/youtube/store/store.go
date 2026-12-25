@@ -2,6 +2,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,9 @@ var (
 	processedBkt = []byte("processed")
 	firstSeenBkt = []byte("first_seen")
 )
+
+// ErrNoBucket is returned by Load for a channel with nothing saved yet
+var ErrNoBucket = errors.New("no bucket")
 
 // BoltDB store for metadata related to downloaded YouTube audio.
 type BoltDB struct {
@@ -102,7 +106,7 @@ func (s *BoltDB) Load(channelID string, maximum int) ([]feed.Entry, error) {
 	err := s.View(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket([]byte(channelID))
 		if bucket == nil {
-			return fmt.Errorf("no bucket for %s", channelID)
+			return fmt.Errorf("%w for %s", ErrNoBucket, channelID)
 		}
 		c := bucket.Cursor()
 		for k, v := c.Last(); k != nil; k, v = c.Prev() {
@@ -185,13 +189,19 @@ func (s *BoltDB) RemoveOld(channelID string, keep int) ([]string, error) {
 	return res, nil
 }
 
-// Remove entry matched by vidoID and channelID
-func (s *BoltDB) Remove(entry feed.Entry) error {
-	err := s.Update(func(tx *bolt.Tx) (e error) {
+// Remove deletes all records of the video from the channel and returns the list of removed entry.File,
+// empty if nothing matched. the caller should delete the files
+func (s *BoltDB) Remove(entry feed.Entry) ([]string, error) {
+	var res []string
+
+	err := s.Update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket([]byte(entry.ChannelID))
 		if bucket == nil {
-			return fmt.Errorf("no bucket for %s", entry.ChannelID)
+			return nil
 		}
+
+		// a video can have several records, saved with different published time
+		var keys [][]byte
 		c := bucket.Cursor()
 		for k, v := c.Last(); k != nil; k, v = c.Prev() {
 			var item feed.Entry
@@ -199,21 +209,26 @@ func (s *BoltDB) Remove(entry feed.Entry) error {
 				log.Printf("[WARN] failed to unmarshal, %v", err)
 				continue
 			}
-			if item.VideoID == entry.VideoID {
-				if err := bucket.Delete(k); err != nil {
-					return fmt.Errorf("failed to delete %s (%s): %w", string(k), item.VideoID, err)
-				}
-				log.Printf("[INFO] delete %s - %s", string(k), item.String())
+			if item.VideoID != entry.VideoID {
+				continue
 			}
-			return nil
+			log.Printf("[INFO] delete %s - %s", string(k), item.String())
+			keys = append(keys, bytes.Clone(k))
+			res = append(res, item.File)
+		}
+
+		for _, k := range keys {
+			if err := bucket.Delete(k); err != nil {
+				return fmt.Errorf("failed to delete %s (%s): %w", string(k), entry.VideoID, err)
+			}
 		}
 		return nil
 	})
 
 	if err != nil {
-		return fmt.Errorf("update store: %w", err)
+		return nil, fmt.Errorf("update store: %w", err)
 	}
-	return nil
+	return res, nil
 }
 
 // SetProcessed sets processed status with ts for a given channel+video

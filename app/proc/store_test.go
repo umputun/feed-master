@@ -297,8 +297,9 @@ func TestStore_Remove(t *testing.T) {
 		assert.Len(t, items, 2)
 
 		// remove one item
-		err = bdb.Remove("test-feed", "guid1")
+		removed, err := bdb.Remove("test-feed", "guid1")
 		require.NoError(t, err)
+		assert.True(t, removed)
 
 		// verify only one remains
 		items, err = bdb.Load("test-feed", 10, false)
@@ -319,9 +320,9 @@ func TestStore_Remove(t *testing.T) {
 		require.NoError(t, err)
 
 		// try to remove non-existent item
-		err = bdb.Remove("test-feed", "non-existent")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "item non-existent not found")
+		removed, err := bdb.Remove("test-feed", "non-existent")
+		require.NoError(t, err)
+		assert.False(t, removed)
 	})
 
 	t.Run("bucket not found", func(t *testing.T) {
@@ -332,8 +333,49 @@ func TestStore_Remove(t *testing.T) {
 		bdb := &BoltDB{DB: db}
 
 		// try to remove from non-existent bucket
-		err = bdb.Remove("non-existent-feed", "guid1")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "no bucket for non-existent-feed")
+		removed, err := bdb.Remove("non-existent-feed", "guid1")
+		require.NoError(t, err)
+		assert.False(t, removed)
+	})
+
+	t.Run("same guid stored twice", func(t *testing.T) {
+		dbPath := t.TempDir() + "/test.db"
+		db, err := bolt.Open(dbPath, 0o600, &bolt.Options{Timeout: 1 * time.Second})
+		require.NoError(t, err)
+		defer db.Close()
+		bdb := &BoltDB{DB: db}
+
+		_, err = bdb.Save("test-feed", feed.Item{PubDate: pubDate, GUID: "guid2"})
+		require.NoError(t, err)
+		err = db.Update(func(tx *bolt.Tx) error {
+			bucket := tx.Bucket([]byte("test-feed"))
+			for _, key := range []string{"1-dup", "2-dup"} {
+				require.NoError(t, bucket.Put([]byte(key), []byte(`{"GUID":"guid1"}`)))
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		items, err := bdb.Load("test-feed", 10, false)
+		require.NoError(t, err)
+		require.Len(t, items, 3)
+
+		removed, err := bdb.Remove("test-feed", "guid1")
+		require.NoError(t, err)
+		assert.True(t, removed)
+
+		items, err = bdb.Load("test-feed", 10, false)
+		require.NoError(t, err)
+		require.Len(t, items, 1)
+		assert.Equal(t, "guid2", items[0].GUID)
+	})
+
+	t.Run("closed db", func(t *testing.T) {
+		db, err := bolt.Open(t.TempDir()+"/test.db", 0o600, &bolt.Options{Timeout: 1 * time.Second})
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+		bdb := &BoltDB{DB: db}
+		removed, err := bdb.Remove("test-feed", "guid1")
+		require.ErrorContains(t, err, "update db")
+		assert.False(t, removed)
 	})
 }
