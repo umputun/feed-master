@@ -203,6 +203,7 @@ func (s *Server) getFeedCtrl(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		now := time.Now().Format(time.RFC822Z)
 		rss := feed.Rss2{
 			Version:        "2.0",
 			ItemList:       items,
@@ -210,8 +211,8 @@ func (s *Server) getFeedCtrl(w http.ResponseWriter, r *http.Request) {
 			Description:    s.Conf.Feeds[feedName].Description,
 			Language:       s.Conf.Feeds[feedName].Language,
 			Link:           s.Conf.Feeds[feedName].Link,
-			PubDate:        items[0].PubDate,
-			LastBuildDate:  time.Now().Format(time.RFC822Z),
+			PubDate:        now,
+			LastBuildDate:  now,
 			ItunesAuthor:   s.Conf.Feeds[feedName].Author,
 			ItunesExplicit: "no",
 			ItunesOwner: &feed.ItunesOwner{
@@ -220,6 +221,10 @@ func (s *Server) getFeedCtrl(w http.ResponseWriter, r *http.Request) {
 			},
 			NsItunes: "http://www.itunes.com/dtds/podcast-1.0.dtd",
 			NsMedia:  "http://search.yahoo.com/mrss/",
+		}
+
+		if len(items) > 0 {
+			rss.PubDate = items[0].PubDate
 		}
 
 		// replace link to UI page

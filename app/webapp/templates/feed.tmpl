@@ -35,7 +35,7 @@
         </div>
     </div>
     <div class="ump-feed-master-header__meta">
-        <a href="{{.RSSLink}}" class="ump-feed-master-header-link">RSS</a>,&nbsp;<a href="{{.SourcesLink}}" class="ump-feed-master-header-link">{{.Feeds}} feeds</a>,&nbsp;<span data-toggle="tooltip" title="{{.SinceLastUpdate}}">{{.LastUpdate.Format "02 Jan 2006 15:04:05 MST"}}</span>
+        <a href="{{.RSSLink}}" class="ump-feed-master-header-link">RSS</a>,&nbsp;<a href="{{.SourcesLink}}" class="ump-feed-master-header-link">{{.Feeds}} feeds</a>{{if .Items}},&nbsp;<span data-toggle="tooltip" title="{{.SinceLastUpdate}}">{{.LastUpdate.Format "02 Jan 2006 15:04:05 MST"}}</span>{{end}}
     </div>
 </header>
 

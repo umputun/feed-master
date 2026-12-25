@@ -129,6 +129,23 @@ func TestServer_getFeedCtrl(t *testing.T) {
 	assert.Equal(t, "feed1", store.LoadCalls()[0].FmFeed)
 }
 
+func TestServer_getFeedCtrlNoItems(t *testing.T) {
+	store := &mocks.StoreMock{LoadFunc: func(string, int, bool) ([]feed.Item, error) { return nil, nil }}
+	conf := config.Conf{Feeds: map[string]config.Feed{"feed1": {Title: "feed1"}}}
+	ts := httptest.NewServer(setupTestServer(t, conf, store, nil).router())
+	defer ts.Close()
+
+	resp, err := ts.Client().Get(ts.URL + "/rss/feed1")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, string(body), "<title>feed1</title>")
+	assert.Regexp(t, `<pubDate>.+</pubDate>`, string(body))
+	assert.NotContains(t, string(body), "<item>")
+}
+
 func TestServer_getFeedCtrlExtendDateTitle(t *testing.T) {
 	store := &mocks.StoreMock{
 		LoadFunc: func(string, int, bool) ([]feed.Item, error) {
