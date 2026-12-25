@@ -54,6 +54,7 @@ Feed Master is a Go service that aggregates RSS feeds and YouTube content into u
 - **Feed Aggregation**: Multiple source feeds → normalized → single output feed
 - **YouTube Integration**: Uses yt-dlp for audio extraction, serves files via HTTP
 - **Storage**: BoltDB for both feed items and YouTube metadata
+- **Empty vs. missing bucket**: in both stores `Load` returns an empty list with no error for a feed or channel emptied by DELETE, and a `no bucket` error for one that never stored anything. Check the length before reading `items[0]`
 - **Notifications**: Template-based messages to Telegram/Twitter on new items
 - **Concurrent Processing**: Uses go-pkgz/syncs for controlled parallelism
 - **Error Handling**: pkg/errors for wrapping, lgr for structured logging
