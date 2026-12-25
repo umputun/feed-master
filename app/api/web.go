@@ -57,13 +57,15 @@ func (s *Server) getFeedPageCtrl(w http.ResponseWriter, r *http.Request) {
 			Name:            s.Conf.Feeds[feedName].Title,
 			Description:     s.Conf.Feeds[feedName].Description,
 			Link:            s.Conf.Feeds[feedName].Link,
-			LastUpdate:      items[0].DT.In(time.UTC),
-			SinceLastUpdate: humanize.Time(items[0].DT),
 			Feeds:           len(s.Conf.Feeds[feedName].Sources),
 			Version:         s.Version,
 			RSSLink:         s.Conf.System.BaseURL + "/rss/" + feedName,
 			SourcesLink:     s.Conf.System.BaseURL + "/feed/" + feedName + "/sources",
 			TelegramChannel: s.Conf.Feeds[feedName].TelegramChannel,
+		}
+		if len(items) > 0 {
+			tmplData.LastUpdate = items[0].DT.In(time.UTC)
+			tmplData.SinceLastUpdate = humanize.Time(items[0].DT)
 		}
 
 		res := bytes.NewBuffer(nil)
@@ -127,17 +129,19 @@ func (s *Server) getFeedSourceCtrl(w http.ResponseWriter, r *http.Request) {
 			Version         string
 			RSSLink         string
 		}{
-			Items:           items,
-			Name:            feedInfo.Name,
-			Link:            "https://youtube.com/channel/" + feedInfo.ID,
-			LastUpdate:      items[0].Published.In(time.UTC),
-			SinceLastUpdate: humanize.Time(items[0].Published),
-			Feeds:           len(items),
-			Version:         s.Version,
-			RSSLink:         s.Conf.System.BaseURL + "/yt/rss/" + feedInfo.ID,
+			Items:   items,
+			Name:    feedInfo.Name,
+			Link:    "https://youtube.com/channel/" + feedInfo.ID,
+			Feeds:   len(items),
+			Version: s.Version,
+			RSSLink: s.Conf.System.BaseURL + "/yt/rss/" + feedInfo.ID,
 		}
 		if feedInfo.Type == ytfeed.FTPlaylist {
 			tmplData.Link = "https://www.youtube.com/playlist?list=" + feedInfo.ID
+		}
+		if len(items) > 0 {
+			tmplData.LastUpdate = items[0].Published.In(time.UTC)
+			tmplData.SinceLastUpdate = humanize.Time(items[0].Published)
 		}
 
 		res := bytes.NewBuffer(nil)
@@ -170,7 +174,7 @@ func (s *Server) getFeedsPageCtrl(w http.ResponseWriter, r *http.Request) {
 		var feedItems []feedItem
 		for _, f := range feeds {
 			items, loadErr := s.Store.Load(f, s.Conf.System.MaxTotal, true)
-			if loadErr != nil {
+			if loadErr != nil || len(items) == 0 {
 				continue
 			}
 			feedConf := s.Conf.Feeds[f]
@@ -220,7 +224,7 @@ func (s *Server) getYoutubeChannelsPageCtrl(w http.ResponseWriter, r *http.Reque
 
 		for _, k := range s.Conf.YouTube.Channels {
 			items, loadErr := s.YoutubeStore.Load(k.ID, 1)
-			if loadErr != nil {
+			if loadErr != nil || len(items) == 0 {
 				continue
 			}
 			item := channelItem{

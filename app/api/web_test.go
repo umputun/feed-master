@@ -352,6 +352,56 @@ func TestServer_getYoutubeChannelsPageCtrl(t *testing.T) {
 	assert.Contains(t, body, fmt.Sprintf("&copy; %d Umputun", currentYear))
 }
 
+func TestServer_pagesWithoutItems(t *testing.T) {
+	published := time.Date(2025, 8, 3, 12, 0, 0, 0, time.UTC)
+	conf := config.Conf{Feeds: map[string]config.Feed{"empty": {Title: "Empty Feed"}, "full": {Title: "Full Feed"}}}
+	conf.YouTube.Channels = []youtube.FeedInfo{{ID: "chan0", Name: "EmptyChannel"}, {ID: "chan1", Name: "FullChannel"}}
+	store := &mocks.StoreMock{LoadFunc: func(fmFeed string, _ int, _ bool) ([]feed.Item, error) {
+		if fmFeed == "empty" {
+			return nil, nil
+		}
+		return []feed.Item{{Title: "Item 1", DT: published}}, nil
+	}}
+	ytStore := &mocks.YoutubeStoreMock{LoadFunc: func(channelID string, _ int) ([]ytfeed.Entry, error) {
+		if channelID == "chan0" {
+			return nil, nil
+		}
+		return []ytfeed.Entry{{ChannelID: channelID, Title: "Video 1", Published: published}}, nil
+	}}
+
+	tests := []struct {
+		name, url string
+		contains  []string
+		missing   []string
+	}{
+		{"feeds list", "/feeds", []string{"Full Feed", "1 feeds", "03 Aug 2025"}, []string{"Empty Feed"}},
+		{"channels list", "/yt/channels", []string{"FullChannel", "1 channels", "03 Aug 2025"}, []string{"EmptyChannel"}},
+		{"empty feed", "/feed/empty", []string{"Empty Feed"}, []string{"0001", "data-row"}},
+		{"feed with items", "/feed/full", []string{"Full Feed", "Item 1", "03 Aug 2025 12:00:00 UTC"}, nil},
+		{"empty source", "/feed/full/source/EmptyChannel", []string{"EmptyChannel"}, []string{"0001", "data-row"}},
+		{"source with items", "/feed/full/source/FullChannel", []string{"Video 1", "03 Aug 2025 12:00:00 UTC"}, nil},
+	}
+
+	ts := httptest.NewServer(setupTestServer(t, conf, store, ytStore).router())
+	defer ts.Close()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, err := ts.Client().Get(ts.URL + tt.url)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			for _, s := range tt.contains {
+				assert.Contains(t, string(body), s)
+			}
+			for _, s := range tt.missing {
+				assert.NotContains(t, string(body), s)
+			}
+		})
+	}
+}
+
 func TestServer_renderErrorPage(t *testing.T) {
 	srv := setupTestServer(t, config.Conf{}, nil, nil)
 

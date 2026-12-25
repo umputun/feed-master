@@ -1,6 +1,7 @@
 package proc
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"encoding/json"
 	"fmt"
@@ -118,15 +119,17 @@ func (b BoltDB) Load(fmFeed string, maximum int, skipJunk bool) ([]feed.Item, er
 	return result, nil
 }
 
-// Remove deletes item matched by GUID from given feed
-func (b BoltDB) Remove(fmFeed, guid string) error {
+// Remove deletes all items matched by GUID from given feed, returns false if the feed has no such item
+func (b BoltDB) Remove(fmFeed, guid string) (bool, error) {
+	var keys [][]byte
+
 	err := b.DB.Update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket([]byte(fmFeed))
 		if bucket == nil {
-			return fmt.Errorf("no bucket for %s", fmFeed)
+			return nil
 		}
 
-		// find the item by GUID
+		// the same GUID can be stored more than once, with different pubDate
 		c := bucket.Cursor()
 		for k, v := c.First(); k != nil; k, v = c.Next() {
 			item := feed.Item{}
@@ -135,17 +138,22 @@ func (b BoltDB) Remove(fmFeed, guid string) error {
 				continue
 			}
 			if item.GUID == guid {
-				log.Printf("[INFO] remove %s from %s", guid, fmFeed)
-				return bucket.Delete(k)
+				keys = append(keys, bytes.Clone(k))
 			}
 		}
 
-		return fmt.Errorf("item %s not found in %s", guid, fmFeed)
+		for _, k := range keys {
+			log.Printf("[INFO] remove %s from %s", guid, fmFeed)
+			if err := bucket.Delete(k); err != nil {
+				return fmt.Errorf("delete %s: %w", guid, err)
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("update db: %w", err)
+		return false, fmt.Errorf("update db: %w", err)
 	}
-	return nil
+	return len(keys) > 0, nil
 }
 
 func (b BoltDB) removeOld(fmFeed string, keep int) (int, error) {

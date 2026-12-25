@@ -95,41 +95,10 @@ func main() {
 		}
 	}()
 
-	var ytSvc youtube.Service
-	var ytStore *store.BoltDB
+	ytSvc, ytStore := makeYoutube(conf, db)
 	if len(conf.YouTube.Channels) > 0 {
 		log.Printf("[INFO] starting youtube processor for %d channels", len(conf.YouTube.Channels))
-		outWr := log.ToWriter(log.Default(), "DEBUG")
-		errWr := log.ToWriter(log.Default(), "INFO")
-		dwnl := ytfeed.NewDownloader(conf.YouTube.DlTemplate, outWr, errWr, conf.YouTube.FilesLocation)
-		fd := ytfeed.Feed{Client: &http.Client{Timeout: 10 * time.Second},
-			ChannelBaseURL: conf.YouTube.BaseChanURL, PlaylistBaseURL: conf.YouTube.BasePlaylistURL}
-
-		channels := make([]string, 0, len(conf.YouTube.Channels))
-		for _, c := range conf.YouTube.Channels {
-			channels = append(channels, c.ID)
-		}
-		log.Printf("[DEBUG] buckets for youtube store: %s", strings.Join(channels, ", "))
-
-		ytStore = &store.BoltDB{DB: db, Channels: channels}
-		ytSvc = youtube.Service{
-			Feeds:          conf.YouTube.Channels,
-			Downloader:     dwnl,
-			ChannelService: &fd,
-			Store:          ytStore,
-			CheckDuration:  conf.YouTube.UpdateInterval,
-			KeepPerChannel: conf.YouTube.MaxItems,
-			RootURL:        conf.YouTube.BaseURL,
-			RSSFileStore: youtube.RSSFileStore{
-				Location: conf.YouTube.RSSLocation,
-				Enabled:  conf.YouTube.RSSLocation != "",
-			},
-			DurationService: &duration.Service{},
-			SkipShorts:      conf.YouTube.SkipShorts,
-		}
-		ytSvc.YtDlpUpdCommand = conf.YouTube.YtDlpUpdate.Command
-		ytSvc.YtDlpUpdOnStart = conf.YouTube.YtDlpUpdate.ForceOnStartup
-		ytSvc.YtDlpUpdDuration = conf.YouTube.YtDlpUpdate.Interval
+		log.Printf("[DEBUG] buckets for youtube store: %s", strings.Join(ytStore.Channels, ", "))
 
 		go func() {
 			if conf.YouTube.DisableUpdates {
@@ -154,7 +123,7 @@ func main() {
 		Conf:         *conf,
 		Store:        procStore,
 		YoutubeStore: ytStore,
-		YoutubeSvc:   &ytSvc,
+		YoutubeSvc:   ytSvc,
 		AdminPasswd:  opts.AdminPasswd,
 	}
 	server.Run(context.Background(), opts.Port)
@@ -190,6 +159,40 @@ func makeBoltDB(dbFile string) (*bolt.DB, error) {
 	}
 
 	return db, nil
+}
+
+// makeYoutube creates youtube service with its store. api needs both even without configured channels,
+// entries of a channel dropped from the config stay in the store.
+func makeYoutube(conf *config.Conf, db *bolt.DB) (*youtube.Service, *store.BoltDB) {
+	outWr := log.ToWriter(log.Default(), "DEBUG")
+	errWr := log.ToWriter(log.Default(), "INFO")
+
+	channels := make([]string, 0, len(conf.YouTube.Channels))
+	for _, c := range conf.YouTube.Channels {
+		channels = append(channels, c.ID)
+	}
+
+	ytStore := &store.BoltDB{DB: db, Channels: channels}
+	ytSvc := &youtube.Service{
+		Feeds:      conf.YouTube.Channels,
+		Downloader: ytfeed.NewDownloader(conf.YouTube.DlTemplate, outWr, errWr, conf.YouTube.FilesLocation),
+		ChannelService: &ytfeed.Feed{Client: &http.Client{Timeout: 10 * time.Second},
+			ChannelBaseURL: conf.YouTube.BaseChanURL, PlaylistBaseURL: conf.YouTube.BasePlaylistURL},
+		Store:          ytStore,
+		CheckDuration:  conf.YouTube.UpdateInterval,
+		KeepPerChannel: conf.YouTube.MaxItems,
+		RootURL:        conf.YouTube.BaseURL,
+		RSSFileStore: youtube.RSSFileStore{
+			Location: conf.YouTube.RSSLocation,
+			Enabled:  conf.YouTube.RSSLocation != "",
+		},
+		DurationService:  &duration.Service{},
+		SkipShorts:       conf.YouTube.SkipShorts,
+		YtDlpUpdCommand:  conf.YouTube.YtDlpUpdate.Command,
+		YtDlpUpdOnStart:  conf.YouTube.YtDlpUpdate.ForceOnStartup,
+		YtDlpUpdDuration: conf.YouTube.YtDlpUpdate.Interval,
+	}
+	return ytSvc, ytStore
 }
 
 func makeTwitter(opts options) *proc.TwitterClient {

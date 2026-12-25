@@ -31,7 +31,7 @@ import (
 //			LoadFunc: func(channelID string, maX int) ([]ytfeed.Entry, error) {
 //				panic("mock out the Load method")
 //			},
-//			RemoveFunc: func(entry ytfeed.Entry) error {
+//			RemoveFunc: func(entry ytfeed.Entry) ([]string, error) {
 //				panic("mock out the Remove method")
 //			},
 //			RemoveOldFunc: func(channelID string, keep int) ([]string, error) {
@@ -72,7 +72,7 @@ type StoreServiceMock struct {
 	LoadFunc func(channelID string, maX int) ([]ytfeed.Entry, error)
 
 	// RemoveFunc mocks the Remove method.
-	RemoveFunc func(entry ytfeed.Entry) error
+	RemoveFunc func(entry ytfeed.Entry) ([]string, error)
 
 	// RemoveOldFunc mocks the RemoveOld method.
 	RemoveOldFunc func(channelID string, keep int) ([]string, error)
@@ -324,7 +324,7 @@ func (mock *StoreServiceMock) LoadCalls() []struct {
 }
 
 // Remove calls RemoveFunc.
-func (mock *StoreServiceMock) Remove(entry ytfeed.Entry) error {
+func (mock *StoreServiceMock) Remove(entry ytfeed.Entry) ([]string, error) {
 	if mock.RemoveFunc == nil {
 		panic("StoreServiceMock.RemoveFunc: method is nil but StoreService.Remove was just called")
 	}
