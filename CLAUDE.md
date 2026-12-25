@@ -130,6 +130,7 @@ ssh master.feed-master.com "docker logs feed-master 2>&1 | tail -100"
 **YouTube download issues** (common problem):
 - Issues are often related to yt-dlp: https://github.com/yt-dlp/yt-dlp
 - yt-dlp template configured in `fm.yml` under `youtube.dl_template`
+- The in-container updater installs yt-dlp into the app user's `~/.local`. A plain `docker exec` runs as root and shows the image's older version; check with `docker exec -u app feed-master yt-dlp --version`
 
 **yt-dlp configuration flags** (in `dl_template`):
 - `--remote-components ejs:github` - Required for JS challenge solving (uses deno runtime in container)
