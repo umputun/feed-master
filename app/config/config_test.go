@@ -178,6 +178,12 @@ func TestFilter(t *testing.T) {
 			&syntax.Error{Code: "missing closing )", Expr: "("},
 			false,
 		},
+		{
+			Filter{Title: "(", Invert: true},
+			rssfeed.Item{Title: "Title"},
+			&syntax.Error{Code: "missing closing )", Expr: "("},
+			false,
+		},
 	}
 
 	for i, tb := range tbl {

@@ -85,7 +85,8 @@ func (filter *Filter) Skip(item feed.Item) (bool, error) {
 	if filter.Title != "" {
 		matched, err := regexp.MatchString(filter.Title, item.Title)
 		if err != nil {
-			return mayInvert(matched), err
+			// a broken pattern must not skip the item, inverted or not: the caller saves it as is
+			return false, err
 		}
 		return mayInvert(matched), nil
 	}
