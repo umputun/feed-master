@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -233,6 +234,10 @@ func (rss *Rss2) parseDateTime(dt string) (time.Time, error) {
 		return ts, nil
 	}
 	if ts, err := time.Parse("2006-01-02T15:04:05-0700", dt); err == nil {
+		return ts, nil
+	}
+
+	if ts, err := mail.ParseDate(dt); err == nil {
 		return ts, nil
 	}
 

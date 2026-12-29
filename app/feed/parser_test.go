@@ -132,6 +132,14 @@ func TestParseDateTime(t *testing.T) {
 	}
 }
 
+func TestNormalizePubDateWithoutSeconds(t *testing.T) {
+	rss := Rss2{ItemList: []Item{{PubDate: "Tue, 29 Dec 2026 10:00 +0100"}}}
+
+	got, err := rss.Normalize()
+	require.NoError(t, err)
+	assert.Equal(t, time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC), got.ItemList[0].DT.UTC())
+}
+
 func TestNormalizeIfLastBuildDateAndPubDateInvalidFormat(t *testing.T) {
 	cases := []struct {
 		lastBuildDate string
