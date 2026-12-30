@@ -335,6 +335,9 @@ func (s *Server) removeEntryCtrl(w http.ResponseWriter, r *http.Request) {
 	videoID := strings.TrimPrefix(r.PathValue("video"), channelID+"::")
 	entry := ytfeed.Entry{ChannelID: channelID, VideoID: videoID}
 
+	// on any outcome, as a failed call can have removed a part already
+	defer s.cache.Purge()
+
 	// remove from youtube store (and delete audio file)
 	removed, err := s.YoutubeSvc.RemoveEntry(entry)
 	if err != nil {

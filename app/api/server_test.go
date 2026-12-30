@@ -3,12 +3,14 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -390,6 +392,7 @@ func TestServer_removeEntryCtrl(t *testing.T) {
 				TemplLocation: "../webapp/templates/*",
 				YoutubeSvc:    yt,
 				Store:         store,
+				cache:         lcw.NewNopCache[[]byte](),
 				Conf:          config.Conf{Feeds: map[string]config.Feed{"feed1": {}, "feed2": {}}},
 				AdminPasswd:   "123456",
 			}
@@ -420,6 +423,72 @@ func TestServer_removeEntryCtrl(t *testing.T) {
 				require.NoError(t, err)
 				assert.JSONEq(t, `{"status":"ok","removed":"`+tt.videoID+`"}`, string(body))
 			}
+		})
+	}
+}
+
+func TestServer_removeEntryCtrlResetsCache(t *testing.T) {
+	tests := []struct {
+		name   string
+		ytErr  error
+		status int
+		titles []string
+	}{
+		{"removed", nil, http.StatusOK, []string{"title2"}},
+		{"youtube failed, feeds not touched", errors.New("oh my"), http.StatusInternalServerError, []string{"title1", "title2"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			items := []feed.Item{{GUID: "chan1::vid1", Title: "title1"}, {GUID: "chan1::vid2", Title: "title2"}}
+			store := &mocks.StoreMock{
+				LoadFunc:   func(string, int, bool) ([]feed.Item, error) { return slices.Clone(items), nil },
+				RemoveFunc: func(string, string) (bool, error) {
+					items = items[1:]
+					return true, nil
+				},
+			}
+			yt := &mocks.YoutubeSvcMock{
+				RemoveEntryFunc: func(ytfeed.Entry) (bool, error) { return true, tt.ytErr },
+			}
+			cache, err := lcw.NewExpirableCache(lcw.NewOpts[[]byte]().TTL(time.Minute))
+			require.NoError(t, err)
+			defer cache.Close()
+			s := Server{
+				YoutubeSvc:  yt,
+				Store:       store,
+				cache:       cache,
+				Conf:        config.Conf{Feeds: map[string]config.Feed{"feed1": {}}},
+				AdminPasswd: "123456",
+			}
+			ts := httptest.NewServer(s.router())
+			defer ts.Close()
+
+			getTitles := func() []string {
+				feedResp, getErr := ts.Client().Get(ts.URL + "/rss/feed1")
+				require.NoError(t, getErr)
+				defer feedResp.Body.Close()
+				require.Equal(t, http.StatusOK, feedResp.StatusCode)
+				var rss struct {
+					Titles []string `xml:"channel>item>title"`
+				}
+				require.NoError(t, xml.NewDecoder(feedResp.Body).Decode(&rss))
+				return rss.Titles
+			}
+			assert.Equal(t, []string{"title1", "title2"}, getTitles())
+			assert.Equal(t, []string{"title1", "title2"}, getTitles())
+			require.Len(t, store.LoadCalls(), 1, "the second request is served from the cache")
+
+			req, err := http.NewRequest("DELETE", ts.URL+"/yt/entry/chan1/vid1", http.NoBody)
+			require.NoError(t, err)
+			req.SetBasicAuth("admin", "123456")
+			resp, err := ts.Client().Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, tt.status, resp.StatusCode)
+
+			assert.Equal(t, tt.titles, getTitles())
+			assert.Len(t, store.LoadCalls(), 2)
 		})
 	}
 }
