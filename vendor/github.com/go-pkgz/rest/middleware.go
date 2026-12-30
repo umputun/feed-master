@@ -2,12 +2,15 @@ package rest
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"os"
 	"runtime/debug"
 	"slices"
 	"strings"
 
+	"github.com/go-pkgz/rest/internal/logtext"
+	"github.com/go-pkgz/rest/internal/urlmask"
 	"github.com/go-pkgz/rest/logger"
 	"github.com/go-pkgz/rest/realip"
 )
@@ -96,39 +99,57 @@ func Health(path string, checkers ...func(ctx context.Context) (name string, err
 }
 
 // Recoverer is a middleware that recovers from panics, logs the panic and returns a HTTP 500 status if possible.
+// Once the response has started it panics with http.ErrAbortHandler instead, so the server cuts the response off.
+// Directly inside Timeout it drops the buffered response, if there is a status in it, and still returns the 500,
+// until the deadline.
 // http.ErrAbortHandler is passed through untouched, as net/http relies on it reaching the server to abort
 // the response and close the connection.
 func Recoverer(l logger.Backend) func(http.Handler) http.Handler {
 	return func(h http.Handler) http.Handler {
 		fn := func(w http.ResponseWriter, r *http.Request) {
+			sw := &startedWriter{ResponseWriter: w}
+			tw, buffered := w.(*timeoutWriter)
+			var outerHeader http.Header
+			if buffered {
+				outerHeader = tw.Header().Clone()
+			}
 			defer func() {
 				if rvr := recover(); rvr != nil {
 					if rvr == http.ErrAbortHandler {
 						panic(rvr)
 					}
-					l.Logf("request panic for %s from %s, %v", r.URL.String(), r.RemoteAddr, rvr)
-					l.Logf(string(debug.Stack()))
+					l.Logf("request panic for %s from %s, %v", logtext.OneLine(urlmask.String(r.URL)), r.RemoteAddr, rvr)
+					l.Logf("%s", debug.Stack()) // an argument, as a stack can have "%" in it: yaml.v3 is "yaml%2ev3" there
+					if sw.started || (buffered && tw.hasStatus()) {
+						if r.MultipartForm != nil {
+							_ = r.MultipartForm.RemoveAll() // over HTTP/1 net/http does it only for a handler that returns
+						}
+						if !buffered || !tw.reset(outerHeader) {
+							panic(http.ErrAbortHandler)
+						}
+					}
 					http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 				}
 			}()
-			h.ServeHTTP(w, r)
+			h.ServeHTTP(wrapStartedWriter(sw), r)
 		}
 		return http.HandlerFunc(fn)
 	}
 }
 
-// Headers middleware adds headers to request
+// Headers middleware adds headers to request. Each entry is "key:value", split on the first colon,
+// so the value may contain colons; an entry without a colon is skipped.
 func Headers(headers ...string) func(http.Handler) http.Handler {
 
 	return func(h http.Handler) http.Handler {
 
 		fn := func(w http.ResponseWriter, r *http.Request) {
 			for _, h := range headers {
-				elems := strings.Split(h, ":")
-				if len(elems) != 2 {
+				key, value, ok := strings.Cut(h, ":")
+				if !ok {
 					continue
 				}
-				r.Header.Set(strings.TrimSpace(elems[0]), strings.TrimSpace(elems[1]))
+				r.Header.Set(strings.TrimSpace(key), strings.TrimSpace(value))
 			}
 			h.ServeHTTP(w, r)
 		}
@@ -142,9 +163,10 @@ func Headers(headers ...string) func(http.Handler) http.Handler {
 // borrowed from https://github.com/go-chi/chi/blob/master/middleware/maybe.go
 func Maybe(mw func(http.Handler) http.Handler, maybeFn func(r *http.Request) bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
+		wrapped := mw(next) // once, the middleware can keep a state for all requests in it
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if maybeFn(r) {
-				mw(next).ServeHTTP(w, r)
+				wrapped.ServeHTTP(w, r)
 			} else {
 				next.ServeHTTP(w, r)
 			}
@@ -174,6 +196,40 @@ func RealIP(h http.Handler) http.Handler {
 	}
 
 	return http.HandlerFunc(fn)
+}
+
+// ipForwardingHeaders are the request headers realip.Get reads the client IP from
+var ipForwardingHeaders = []string{"X-Real-IP", "X-Forwarded-For", "CF-Connecting-IP"}
+
+// RealIPWithTrustedProxies is a middleware that sets a http.Request's RemoteAddr to the client IP, which it
+// takes from X-Forwarded-For only when the direct peer is one of the trusted proxies, see realip.GetTrusted;
+// realip.PreferXRealIP makes it read X-Real-IP first. Any other peer is known by its own address, without the
+// port. A RemoteAddr that holds no IP, such as a Unix-socket peer, is left as it is and the client address is
+// lost, so the middleware does not fit a Unix-socket listener. With no trusted proxies every request keeps its
+// peer's address. Build the list with realip.ParseTrustedProxies, and keep only proxies in it: any host in a
+// trusted range can set the client address. A trusted proxy has to append to X-Forwarded-For unless
+// realip.PreferXRealIP fits, see realip.GetTrusted.
+//
+// The forwarding headers, X-Real-IP, X-Forwarded-For and CF-Connecting-IP, are removed from every request,
+// so realip.Get, the request logger and OnlyFrom further down the chain see the same address, and a header
+// a client sent cannot change it there. Mount it ahead of (outside) the request logger: the headers go from
+// the map that request copies above it share, while RemoteAddr changes only on the request it is given, so a
+// logger above it logs the proxy's address when a middleware in between copies the request, as Trace does.
+// An httputil.ReverseProxy below it forwards no client address unless its Rewrite sets X-Forwarded-For from
+// the RemoteAddr this middleware wrote, after any SetXForwarded.
+func RealIPWithTrustedProxies(trustedProxies []*net.IPNet, opts ...realip.TrustedOption) func(http.Handler) http.Handler {
+	return func(h http.Handler) http.Handler {
+		fn := func(w http.ResponseWriter, r *http.Request) {
+			if rip, err := realip.GetTrusted(r, trustedProxies, opts...); err == nil {
+				r.RemoteAddr = rip
+			}
+			for _, name := range ipForwardingHeaders {
+				r.Header.Del(name)
+			}
+			h.ServeHTTP(w, r)
+		}
+		return http.HandlerFunc(fn)
+	}
 }
 
 // Reject is a middleware that conditionally rejects requests with a given status code and message.

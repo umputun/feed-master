@@ -21,8 +21,8 @@ github.com/cespare/xxhash/v2
 ## explicit
 github.com/denisbrodbeck/striphtmltags
 github.com/denisbrodbeck/striphtmltags/html/template
-# github.com/dustin/go-humanize v1.0.1
-## explicit; go 1.16
+# github.com/dustin/go-humanize v1.1.0
+## explicit; go 1.21
 github.com/dustin/go-humanize
 # github.com/dustin/go-jsonpointer v0.0.0-20160814072949-ba0abeacc3dc
 ## explicit
@@ -33,26 +33,29 @@ github.com/dustin/gojson
 # github.com/garyburd/go-oauth v0.0.0-20250708150529-9df1f1901ec1
 ## explicit
 github.com/garyburd/go-oauth/oauth
-# github.com/go-pkgz/lcw/v2 v2.1.0
+# github.com/go-pkgz/lcw/v2 v2.1.5
 ## explicit; go 1.21
 github.com/go-pkgz/lcw/v2
 github.com/go-pkgz/lcw/v2/eventbus
-# github.com/go-pkgz/lgr v0.12.4
+# github.com/go-pkgz/lgr v0.14.2
 ## explicit; go 1.21
 github.com/go-pkgz/lgr
 # github.com/go-pkgz/repeater v1.2.0
 ## explicit; go 1.20
 github.com/go-pkgz/repeater
 github.com/go-pkgz/repeater/strategy
-# github.com/go-pkgz/rest v1.24.0
+# github.com/go-pkgz/rest v1.26.2
 ## explicit; go 1.24.0
 github.com/go-pkgz/rest
+github.com/go-pkgz/rest/internal/logtext
+github.com/go-pkgz/rest/internal/requestid
+github.com/go-pkgz/rest/internal/urlmask
 github.com/go-pkgz/rest/logger
 github.com/go-pkgz/rest/realip
-# github.com/go-pkgz/routegroup v1.6.1
+# github.com/go-pkgz/routegroup v1.6.4
 ## explicit; go 1.23
 github.com/go-pkgz/routegroup
-# github.com/go-pkgz/syncs v1.3.3
+# github.com/go-pkgz/syncs v1.4.0
 ## explicit; go 1.22
 github.com/go-pkgz/syncs
 # github.com/google/uuid v1.6.0
@@ -85,8 +88,8 @@ github.com/microcosm-cc/bluemonday/css
 # github.com/pkg/errors v0.9.1
 ## explicit
 github.com/pkg/errors
-# github.com/redis/go-redis/v9 v9.22.0
-## explicit; go 1.24
+# github.com/redis/go-redis/v9 v9.23.0
+## explicit; go 1.26.0
 github.com/redis/go-redis/v9
 github.com/redis/go-redis/v9/auth
 github.com/redis/go-redis/v9/internal
@@ -102,7 +105,7 @@ github.com/redis/go-redis/v9/internal/routing
 github.com/redis/go-redis/v9/internal/util
 github.com/redis/go-redis/v9/maintnotifications
 github.com/redis/go-redis/v9/push
-# github.com/stretchr/testify v1.12.0
+# github.com/stretchr/testify v1.12.1
 ## explicit; go 1.17
 github.com/stretchr/testify/assert
 github.com/stretchr/testify/assert/yaml
@@ -113,33 +116,36 @@ github.com/stretchr/testify/require
 ## explicit
 github.com/tcolgate/mp3
 github.com/tcolgate/mp3/internal/data
-# go.etcd.io/bbolt v1.5.0
-## explicit; go 1.25.0
+# go.etcd.io/bbolt v1.5.1
+## explicit; go 1.26.0
 go.etcd.io/bbolt
 go.etcd.io/bbolt/errors
 go.etcd.io/bbolt/internal/common
 go.etcd.io/bbolt/internal/freelist
-# go.uber.org/atomic v1.11.0
+# go.uber.org/atomic v1.12.0
 ## explicit; go 1.18
 go.uber.org/atomic
-# golang.org/x/crypto v0.55.0
-## explicit; go 1.25.0
+# go.yaml.in/yaml/v3 v3.0.6
+## explicit; go 1.16
+go.yaml.in/yaml/v3
+# golang.org/x/crypto v0.62.0
+## explicit; go 1.26.0
 golang.org/x/crypto/argon2
 golang.org/x/crypto/bcrypt
 golang.org/x/crypto/blake2b
 golang.org/x/crypto/blowfish
-# golang.org/x/net v0.58.0
-## explicit; go 1.25.0
+# golang.org/x/net v0.65.0
+## explicit; go 1.26.0
 golang.org/x/net/context
 golang.org/x/net/html
 golang.org/x/net/html/atom
-# golang.org/x/sys v0.47.0
-## explicit; go 1.25.0
+# golang.org/x/sys v0.51.0
+## explicit; go 1.26.0
 golang.org/x/sys/cpu
 golang.org/x/sys/unix
 golang.org/x/sys/windows
-# golang.org/x/text v0.41.0
-## explicit; go 1.25.0
+# golang.org/x/text v0.45.0
+## explicit; go 1.26.0
 golang.org/x/text/encoding
 golang.org/x/text/encoding/charmap
 golang.org/x/text/encoding/internal

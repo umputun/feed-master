@@ -3,11 +3,13 @@ package rest
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
-	"net/url"
 	"runtime"
 	"strings"
 
+	"github.com/go-pkgz/rest/internal/logtext"
+	"github.com/go-pkgz/rest/internal/urlmask"
 	"github.com/go-pkgz/rest/logger"
 )
 
@@ -42,26 +44,28 @@ func SendErrorJSON(w http.ResponseWriter, r *http.Request, l logger.Backend, cod
 }
 
 func errDetailsMsg(r *http.Request, code int, err error, msg string) string {
-
-	q := r.URL.String()
-	if qun, e := url.QueryUnescape(q); e == nil {
-		q = qun
-	}
+	q := urlmask.Decoded(r.URL)
 
 	srcFileInfo := ""
 	if pc, file, line, ok := runtime.Caller(2); ok {
-		fnameElems := strings.Split(file, "/")
 		funcNameElems := strings.Split(runtime.FuncForPC(pc).Name(), "/")
-		srcFileInfo = fmt.Sprintf(" [caused by %s:%d %s]", strings.Join(fnameElems[len(fnameElems)-3:], "/"),
-			line, funcNameElems[len(funcNameElems)-1])
+		srcFileInfo = fmt.Sprintf(" [caused by %s:%d %s]", shortCallerPath(file), line, funcNameElems[len(funcNameElems)-1])
 	}
 
+	// RemoteAddr is host:port as set by the server, or a bare address once RealIP has rewritten it
 	remoteIP := r.RemoteAddr
-	if pos := strings.Index(remoteIP, ":"); pos >= 0 {
-		remoteIP = remoteIP[:pos]
+	if host, _, splitErr := net.SplitHostPort(remoteIP); splitErr == nil {
+		remoteIP = host
 	}
 	if err == nil {
 		err = errors.New("no error")
 	}
-	return fmt.Sprintf("%s - %v - %d - %s - %s%s", msg, err, code, remoteIP, q, srcFileInfo)
+	return logtext.OneLine(fmt.Sprintf("%s - %v - %d - %s - %s%s", msg, err, code, remoteIP, q, srcFileInfo))
+}
+
+// shortCallerPath keeps the last three elements of the caller's file path, or all of them if there are fewer,
+// as for a file in the root of a single-element module built with -trimpath
+func shortCallerPath(file string) string {
+	elems := strings.Split(file, "/")
+	return strings.Join(elems[max(0, len(elems)-3):], "/")
 }
