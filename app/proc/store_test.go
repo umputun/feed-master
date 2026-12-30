@@ -3,6 +3,7 @@ package proc
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func TestSaveIfInvalidPubDate(t *testing.T) {
 	item := feed.Item{
 		PubDate: "100500",
 	}
-	created, err := bdb.Save("radio-t", item)
+	created, err := bdb.Save("radio-t", item, 100)
 	assert.False(t, created)
 	assert.EqualError(t, err, "parse pubdate 100500: parsing time \"100500\" as \"Mon, 02 Jan 2006 15:04:05 -0700\": cannot parse \"100500\" as \"Mon\"")
 }
@@ -44,7 +45,7 @@ func TestSave(t *testing.T) {
 		PubDate: pubDate,
 	}
 
-	created, err := bdb.Save("radio-t", item)
+	created, err := bdb.Save("radio-t", item, 100)
 
 	assert.True(t, created)
 	assert.NoError(t, err)
@@ -60,10 +61,10 @@ func TestSaveIfItemIsExists(t *testing.T) {
 	item := feed.Item{
 		PubDate: pubDate,
 	}
-	_, err = bdb.Save("radio-t", item)
+	_, err = bdb.Save("radio-t", item, 100)
 	require.NoError(t, err)
 
-	created, err := bdb.Save("radio-t", item)
+	created, err := bdb.Save("radio-t", item, 100)
 
 	assert.False(t, created)
 	assert.NoError(t, err)
@@ -75,11 +76,11 @@ func TestSaveSameGUIDNewPubDate(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	bdb := &BoltDB{DB: db}
 
-	created, err := bdb.Save("radio-t", feed.Item{GUID: "guid-1", Title: "first", PubDate: pubDate})
+	created, err := bdb.Save("radio-t", feed.Item{GUID: "guid-1", Title: "first", PubDate: pubDate}, 100)
 	require.NoError(t, err)
 	require.True(t, created)
 
-	created, err = bdb.Save("radio-t", feed.Item{GUID: "guid-1", Title: "edited", PubDate: "Mon, 02 Jan 2006 16:04:05 -0700"})
+	created, err = bdb.Save("radio-t", feed.Item{GUID: "guid-1", Title: "edited", PubDate: "Mon, 02 Jan 2006 16:04:05 -0700"}, 100)
 	require.NoError(t, err)
 	assert.False(t, created)
 
@@ -96,17 +97,87 @@ func TestSaveEmptyGUIDNewPubDate(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	bdb := &BoltDB{DB: db}
 
-	created, err := bdb.Save("radio-t", feed.Item{Title: "first", PubDate: pubDate})
+	created, err := bdb.Save("radio-t", feed.Item{Title: "first", PubDate: pubDate}, 100)
 	require.NoError(t, err)
 	require.True(t, created)
 
-	created, err = bdb.Save("radio-t", feed.Item{Title: "second", PubDate: "Mon, 02 Jan 2006 16:04:05 -0700"})
+	created, err = bdb.Save("radio-t", feed.Item{Title: "second", PubDate: "Mon, 02 Jan 2006 16:04:05 -0700"}, 100)
 	require.NoError(t, err)
 	assert.True(t, created)
 
 	items, err := bdb.Load("radio-t", 10, false)
 	require.NoError(t, err)
 	assert.Len(t, items, 2)
+}
+
+func TestSaveOlderThanKept(t *testing.T) {
+	base := time.Date(2026, 1, 2, 15, 0, 0, 0, time.UTC)
+	kept := []feed.Item{
+		{GUID: "kept-1", PubDate: base.Format(time.RFC1123Z)},
+		{GUID: "kept-2", PubDate: base.Add(time.Hour).Format(time.RFC1123Z)},
+	}
+
+	tbl := []struct {
+		name    string
+		pubDate time.Time
+		keep    int
+		created bool
+	}{
+		{"older, feed is full", base.Add(-time.Hour), 2, false},
+		{"older, feed is over the limit", base.Add(-time.Hour), 1, false},
+		{"older, feed has room", base.Add(-time.Hour), 3, true},
+		{"between the kept ones, feed is full", base.Add(time.Minute), 2, true},
+		{"between the kept ones, feed is over the limit", base.Add(time.Minute), 1, false},
+		{"newest, feed is full", base.Add(2 * time.Hour), 2, true},
+	}
+
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			db, err := bolt.Open(filepath.Join(t.TempDir(), "test.bdb"), 0o600, &bolt.Options{Timeout: time.Second})
+			require.NoError(t, err)
+			defer db.Close()
+			bdb := &BoltDB{DB: db}
+			for _, item := range kept {
+				_, err = bdb.Save("radio-t", item, 100)
+				require.NoError(t, err)
+			}
+
+			created, err := bdb.Save("radio-t", feed.Item{GUID: "new", PubDate: tt.pubDate.Format(time.RFC1123Z)}, tt.keep)
+			require.NoError(t, err)
+			assert.Equal(t, tt.created, created)
+
+			_, err = bdb.removeOld("radio-t", tt.keep)
+			require.NoError(t, err)
+			items, err := bdb.Load("radio-t", 100, false)
+			require.NoError(t, err)
+			stored := slices.ContainsFunc(items, func(item feed.Item) bool { return item.GUID == "new" })
+			assert.Equal(t, tt.created, stored, "an item reported as created survives the cleanup")
+		})
+	}
+}
+
+func TestSaveSameSecondInFullFeed(t *testing.T) {
+	db, err := bolt.Open(filepath.Join(t.TempDir(), "test.bdb"), 0o600, &bolt.Options{Timeout: time.Second})
+	require.NoError(t, err)
+	defer db.Close()
+	bdb := &BoltDB{DB: db}
+
+	created := map[string]int{}
+	for range 3 {
+		for _, guid := range []string{"1", "2"} {
+			ok, err := bdb.Save("radio-t", feed.Item{GUID: guid, PubDate: pubDate}, 1)
+			require.NoError(t, err)
+			if ok {
+				created[guid]++
+			}
+			_, err = bdb.removeOld("radio-t", 1)
+			require.NoError(t, err)
+		}
+	}
+	require.NotEmpty(t, created)
+	for guid, count := range created {
+		assert.Equal(t, 1, count, "guid %s", guid)
+	}
 }
 
 func TestLoadIfNotBucket(t *testing.T) {
@@ -129,7 +200,7 @@ func TestLoad(t *testing.T) {
 	require.NoError(t, err)
 	bdb := &BoltDB{DB: db}
 
-	_, err = bdb.Save("radio-t", feed.Item{PubDate: pubDate})
+	_, err = bdb.Save("radio-t", feed.Item{PubDate: pubDate}, 100)
 	require.NoError(t, err)
 
 	items, err := bdb.Load("radio-t", 5, false)
@@ -146,10 +217,10 @@ func TestLoadChackMax(t *testing.T) {
 	require.NoError(t, err)
 	bdb := &BoltDB{DB: db}
 
-	_, err = bdb.Save("radio-t", feed.Item{PubDate: pubDate, GUID: "1"})
+	_, err = bdb.Save("radio-t", feed.Item{PubDate: pubDate, GUID: "1"}, 100)
 	require.NoError(t, err)
 
-	_, err = bdb.Save("radio-t", feed.Item{PubDate: pubDate, GUID: "2"})
+	_, err = bdb.Save("radio-t", feed.Item{PubDate: pubDate, GUID: "2"}, 100)
 	require.NoError(t, err)
 
 	cases := []struct {
@@ -202,10 +273,10 @@ func TestRemoveOld(t *testing.T) {
 			db, err := bolt.Open(tmpfile.Name(), 0o600, &bolt.Options{Timeout: 1 * time.Second})
 			require.NoError(t, err)
 			bdb := &BoltDB{DB: db}
-			_, err = bdb.Save("radio-t", feed.Item{PubDate: pubDate, GUID: "1"})
+			_, err = bdb.Save("radio-t", feed.Item{PubDate: pubDate, GUID: "1"}, 100)
 			require.NoError(t, err)
 
-			_, err = bdb.Save("radio-t", feed.Item{PubDate: pubDate, GUID: "2"})
+			_, err = bdb.Save("radio-t", feed.Item{PubDate: pubDate, GUID: "2"}, 100)
 			require.NoError(t, err)
 
 			count, err := bdb.removeOld("radio-t", tc.keep)
@@ -228,7 +299,7 @@ func TestRemoveOldKeepsNewestItems(t *testing.T) {
 	for i := range 100 {
 		itemTime := baseTime.Add(time.Duration(i) * time.Hour)
 		item := feed.Item{PubDate: itemTime.Format(time.RFC1123Z), GUID: "item-" + strconv.Itoa(i), Title: "Item " + strconv.Itoa(i)}
-		_, err = bdb.Save("test-feed", item)
+		_, err = bdb.Save("test-feed", item, 100)
 		require.NoError(t, err)
 	}
 
@@ -259,9 +330,9 @@ func TestRemoveOldRepeatedCycles(t *testing.T) {
 	item2 := feed.Item{PubDate: baseTime.Add(1 * time.Hour).Format(time.RFC1123Z), GUID: "item-old-2", Title: "Old Item 2"}
 
 	for cycle := range 5 {
-		created1, err := bdb.Save("test-feed", item1)
+		created1, err := bdb.Save("test-feed", item1, 100)
 		require.NoError(t, err)
-		created2, err := bdb.Save("test-feed", item2)
+		created2, err := bdb.Save("test-feed", item2, 100)
 		require.NoError(t, err)
 
 		if cycle == 0 {
@@ -286,9 +357,9 @@ func TestStore_Remove(t *testing.T) {
 		bdb := &BoltDB{DB: db}
 
 		// save two items
-		_, err = bdb.Save("test-feed", feed.Item{PubDate: pubDate, GUID: "guid1", Title: "title1"})
+		_, err = bdb.Save("test-feed", feed.Item{PubDate: pubDate, GUID: "guid1", Title: "title1"}, 100)
 		require.NoError(t, err)
-		_, err = bdb.Save("test-feed", feed.Item{PubDate: pubDate, GUID: "guid2", Title: "title2"})
+		_, err = bdb.Save("test-feed", feed.Item{PubDate: pubDate, GUID: "guid2", Title: "title2"}, 100)
 		require.NoError(t, err)
 
 		// verify both exist
@@ -316,7 +387,7 @@ func TestStore_Remove(t *testing.T) {
 		bdb := &BoltDB{DB: db}
 
 		// save an item
-		_, err = bdb.Save("test-feed", feed.Item{PubDate: pubDate, GUID: "guid1", Title: "title1"})
+		_, err = bdb.Save("test-feed", feed.Item{PubDate: pubDate, GUID: "guid1", Title: "title1"}, 100)
 		require.NoError(t, err)
 
 		// try to remove non-existent item
@@ -345,7 +416,7 @@ func TestStore_Remove(t *testing.T) {
 		defer db.Close()
 		bdb := &BoltDB{DB: db}
 
-		_, err = bdb.Save("test-feed", feed.Item{PubDate: pubDate, GUID: "guid2"})
+		_, err = bdb.Save("test-feed", feed.Item{PubDate: pubDate, GUID: "guid2"}, 100)
 		require.NoError(t, err)
 		err = db.Update(func(tx *bolt.Tx) error {
 			bucket := tx.Bucket([]byte("test-feed"))

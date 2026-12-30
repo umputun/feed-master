@@ -20,7 +20,8 @@ type BoltDB struct {
 
 // Save to bolt, skip if found. An item with a non-empty GUID already stored under another
 // pubdate counts as found, so a re-dated entry keeps its first copy and is not reported as created.
-func (b BoltDB) Save(fmFeed string, item feed.Item) (bool, error) {
+// An item is skipped too while the feed has keep newer ones, as removeOld would delete it right away.
+func (b BoltDB) Save(fmFeed string, item feed.Item, keep int) (bool, error) {
 	var created bool
 
 	key, err := func() ([]byte, error) {
@@ -45,6 +46,10 @@ func (b BoltDB) Save(fmFeed string, item feed.Item) (bool, error) {
 			return fmt.Errorf("create bucket %s: %w", fmFeed, e)
 		}
 		if bucket.Get(key) != nil {
+			return nil
+		}
+		if b.hasNewer(bucket, key, keep) {
+			log.Printf("[DEBUG] skip %s - %s, older than %d kept items", fmFeed, item.GUID, keep)
 			return nil
 		}
 		if item.GUID != "" && b.hasGUID(bucket, item.GUID) {
@@ -85,6 +90,16 @@ func (b BoltDB) hasGUID(bucket *bolt.Bucket, guid string) bool {
 		}
 	}
 	return false
+}
+
+// hasNewer compares whole keys, so that items of the same second rank in the order removeOld uses
+func (b BoltDB) hasNewer(bucket *bolt.Bucket, key []byte, count int) bool {
+	newer := 0
+	c := bucket.Cursor()
+	for k, _ := c.Last(); newer < count && bytes.Compare(k, key) > 0; k, _ = c.Prev() {
+		newer++
+	}
+	return newer >= count
 }
 
 // Load from bold for given feed, up to max

@@ -90,7 +90,7 @@ func (p *Processor) processFeed(name, url, telegramChannel string, maximum int, 
 			log.Printf("[INFO] filtered %s (%s), %s %s", item.GUID, item.PubDate, name, item.Title)
 		}
 
-		created, err := p.Store.Save(name, item)
+		created, err := p.Store.Save(name, item, p.Conf.System.MaxKeepInDB)
 		if err != nil {
 			log.Printf("[WARN] failed to save %s (%s) to %s, %v", item.GUID, item.PubDate, name, err)
 		}

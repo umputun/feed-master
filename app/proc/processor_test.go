@@ -2,11 +2,13 @@ package proc
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -135,6 +137,50 @@ func TestProcessor_ProcessAtomFeedEditedEntry(t *testing.T) {
 	assert.Equal(t, first.Format(time.RFC1123Z), items[0].PubDate)
 	assert.Len(t, tgNotif.SendCalls(), 1)
 	assert.Len(t, twitterNotif.SendCalls(), 1)
+}
+
+func TestProcessor_ProcessFeedOldItemInFullFeed(t *testing.T) {
+	// regression: an item older than all the kept ones was stored, posted and removed on every refresh
+	now := time.Now().UTC().Truncate(time.Second)
+	rssFeed := func(guid string, dates ...time.Time) string {
+		var items strings.Builder
+		for i, dt := range dates {
+			fmt.Fprintf(&items, "<item><title>%s-%d</title><guid>%s-%d</guid><pubDate>%s</pubDate></item>",
+				guid, i, guid, i, dt.Format(time.RFC1123Z))
+		}
+		return `<rss version="2.0"><channel><title>Example feed</title>` + items.String() + `</channel></rss>`
+	}
+	serve := func(content string) string {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, err := w.Write([]byte(content))
+			assert.NoError(t, err)
+		}))
+		t.Cleanup(ts.Close)
+		return ts.URL
+	}
+	busyURL := serve(rssFeed("busy", now.Add(-time.Hour), now.Add(-2*time.Hour), now.Add(-3*time.Hour)))
+	slowURL := serve(rssFeed("slow", now.AddDate(0, -1, 0)))
+
+	db, err := bolt.Open(filepath.Join(t.TempDir(), "full.db"), 0o600, &bolt.Options{Timeout: time.Second})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	tgNotif := &mocks.TelegramNotifMock{SendFunc: func(string, feed.Item) error { return nil }}
+	twitterNotif := &mocks.TwitterNotifMock{SendFunc: func(feed.Item) error { return nil }}
+	conf := &config.Conf{}
+	conf.System.MaxKeepInDB = 3
+	processor := Processor{Conf: conf, Store: &BoltDB{DB: db}, TelegramNotif: tgNotif, TwitterNotif: twitterNotif}
+
+	for range 3 {
+		processor.processFeed("full", busyURL, "channel", 10, config.Filter{})
+		processor.processFeed("full", slowURL, "channel", 10, config.Filter{})
+	}
+
+	calls := tgNotif.SendCalls()
+	require.Len(t, calls, 3)
+	for i, guid := range []string{"busy-0", "busy-1", "busy-2"} {
+		assert.Equal(t, guid, calls[i].Item.GUID)
+	}
+	assert.Len(t, twitterNotif.SendCalls(), 3)
 }
 
 func TestProcessor_DoRemoveOldItems(t *testing.T) {
