@@ -46,8 +46,10 @@ const (
 var secretReplacement = []byte("******")
 
 var (
-	reTraceDefault = regexp.MustCompile(`.*/lgr/logger\.go.*\n`)
+	// match function names because source directories vary between builds
+	reTraceDefault = regexp.MustCompile(`(?m)^.*github\.com/go-pkgz/lgr\.\(\*Logger\)\.(?:logf|Logf)\([^\n]*\n[^\n]*\n`)
 	reTraceStd     = regexp.MustCompile(`.*/log/log\.go.*\n`)
+	reLevelBraces  = regexp.MustCompile(`\[\{\{-?\s*\.Level\s*-?\}\}\]`)
 )
 
 // Logger provided simple logger with basic support of levels. Thread safe
@@ -63,7 +65,8 @@ type Logger struct {
 	levelBraces    bool         // encloses level with [], i.e. [INFO]
 	callerDepth    int          // how many stack frames to skip, relative to the real (reported) frame
 	format         string       // layout template
-	secrets        [][]byte     // sub-strings to secrets by matching
+	secrets        secretSet    // sub-strings to hide in this logger's output
+	shared         *secretSet   // package-level secrets hidden in addition to own ones, nil for loggers made by New
 	mapper         Mapper       // map (alter) output based on levels
 	slogHandler    slog.Handler // optional slog handler to delegate logging
 
@@ -95,7 +98,7 @@ type layout struct {
 }
 
 // New makes new leveled logger. By default writes to stdout/stderr.
-// default format: 2018/01/07 13:02:34.123 DEBUG some message 123
+// default format: 2018/01/07 13:02:34 INFO  some message 123
 func New(options ...Option) *Logger {
 
 	res := Logger{
@@ -104,7 +107,6 @@ func New(options ...Option) *Logger {
 		stdout:      os.Stdout,
 		stderr:      os.Stderr,
 		callerDepth: 0,
-		mapper:      nopMapper,
 		reTrace:     reTraceDefault,
 	}
 	for _, opt := range options {
@@ -130,8 +132,8 @@ func New(options ...Option) *Logger {
 	}
 
 	// set *On flags once for optimization on multiple Logf calls
-	res.callerOn = strings.Contains(res.format, "{{.Caller") || res.callerFile || res.callerFunc || res.callerPkg
-	res.levelBracesOn = strings.Contains(res.format, "[{{.Level}}]") || res.levelBraces
+	res.callerOn = strings.Contains(res.format, ".Caller") || res.callerFile || res.callerFunc || res.callerPkg
+	res.levelBracesOn = reLevelBraces.MatchString(res.format) || (res.format == "" && res.levelBraces)
 
 	res.sameStream = isStreamsSame(res.stdout, res.stderr)
 
@@ -140,45 +142,57 @@ func New(options ...Option) *Logger {
 
 // Logf implements L interface to output with printf style.
 // DEBUG and TRACE filtered out by dbg and trace flags.
-// ERROR and FATAL also send the same line to err writer.
-// FATAL and PANIC adds runtime stack and os.exit(1), like panic.
-func (l *Logger) Logf(format string, args ...interface{}) {
+// ERROR, FATAL and PANIC also send the line to err writer, except with SlogHandler, where only PANIC writes
+// its heading and dump there.
+// FATAL and PANIC call os.Exit(1), PANIC dumps all goroutine stacks to err first.
+func (l *Logger) Logf(format string, args ...any) {
 	// to align call depth between (*Logger).Logf() and, for example, Printf()
-	l.logf(format, args...)
+	l.logf(0, format, args...)
 }
 
+// logf writes the message. A non-zero pc is the caller to report, as a slog record carries it,
+// otherwise the caller is found on the stack, callerDepth frames above the exported caller of logf.
 // nolint gocyclo
-func (l *Logger) logf(format string, args ...interface{}) {
+func (l *Logger) logf(pc uintptr, format string, args ...any) {
 
 	var lv, msg string
+	var found bool
 	if len(args) == 0 {
-		lv, msg = l.extractLevel(format)
+		lv, msg, found = extractLevel(format)
 	} else {
-		lv, msg = l.extractLevel(fmt.Sprintf(format, args...))
+		lv, msg, found = extractLevel(fmt.Sprintf(format, args...))
 	}
 
-	if lv == "DEBUG" && !l.dbg {
-		return
-	}
-	if lv == "TRACE" && !l.trace {
+	if l.skips(lv) {
 		return
 	}
 
 	// hide secrets in the message itself, covers slog handler and panic dump paths
-	// as well as the formatted line redacted later in this function
-	if len(l.secrets) > 0 {
-		msg = string(l.hideSecrets([]byte(msg)))
+	// as well as the formatted line redacted later in this function.
+	// reuse both snapshots so the message and the final line use the same secrets
+	own, shared := l.secrets.list(), l.shared.list()
+	if len(own)+len(shared) > 0 {
+		msg = string(own.hide([]byte(msg), shared))
+	}
+	if found { // trimmed after hiding, so a secret ending in whitespace still matches
+		msg = strings.TrimSpace(msg)
 	}
 
 	// if slog handler is set, use it
 	if l.slogHandler != nil {
-		// get the caller's PC so slog handlers can resolve source info when AddSource is enabled
-		var pcs [1]uintptr
-		runtime.Callers(3+l.callerDepth, pcs[:]) // skip runtime.Callers, logf, Logf (+ any extra depth)
-		record := slog.NewRecord(l.now(), stringToLevel(lv), msg, pcs[0])
-		_ = l.slogHandler.Handle(context.Background(), record)
+		level := stringToLevel(lv)
+		if l.slogHandler.Enabled(context.Background(), level) {
+			if pc == 0 {
+				// get the caller's PC so slog handlers can resolve source info when AddSource is enabled
+				var pcs [1]uintptr
+				runtime.Callers(3+l.callerDepth, pcs[:]) // skip runtime.Callers, logf, Logf (+ any extra depth)
+				pc = pcs[0]
+			}
+			record := slog.NewRecord(l.now(), level, msg, pc)
+			_ = l.slogHandler.Handle(context.Background(), record)
+		}
 
-		// handle FATAL and PANIC levels as they have special behavior
+		// handle FATAL and PANIC levels as they have special behavior, whether the handler took the record or not
 		if lv == "FATAL" || lv == "PANIC" {
 			if lv == "PANIC" {
 				// print panic stack trace
@@ -192,7 +206,11 @@ func (l *Logger) logf(format string, args ...interface{}) {
 
 	var ci callerInfo
 	if l.callerOn { // optimization to avoid expensive caller evaluation if caller info not in the template
-		ci = l.reportCaller(l.callerDepth)
+		if pc != 0 {
+			ci = l.callerFromPC(pc)
+		} else {
+			ci = l.reportCaller(l.callerDepth)
+		}
 	}
 
 	elems := layout{
@@ -216,15 +234,21 @@ func (l *Logger) logf(format string, args ...interface{}) {
 		}
 		data = buf.Bytes()
 	}
-	data = append(data, '\n')
 
 	if l.levelBracesOn { // rearrange space in short levels
-		data = bytes.Replace(data, []byte("[WARN ]"), []byte("[WARN] "), 1)
-		data = bytes.Replace(data, []byte("[INFO ]"), []byte("[INFO] "), 1)
+		if name := strings.TrimSuffix(elems.Level, " "); name != elems.Level {
+			data = bytes.Replace(data, []byte("["+name+" ]"), []byte("["+name+"] "), 1)
+		}
 	}
-	data = l.hideSecrets(data)
+	// hidden with the line end attached, so a secret ending in a newline still matches here,
+	// and the line end is put back when a secret took it, so the next line stays separate
+	data = own.hide(append(data, '\n'), shared)
+	if data[len(data)-1] != '\n' {
+		data = append(data, '\n')
+	}
 
 	l.lock.Lock()
+	defer l.lock.Unlock() // also when a writer panics, or every later line would wait for the lock
 	_, _ = l.stdout.Write(data)
 
 	// write to err as well for high levels, exit(1) on fatal and panic and dump stack on panic level
@@ -254,15 +278,36 @@ func (l *Logger) logf(format string, args ...interface{}) {
 		_, _ = l.stderr.Write(getDump())
 		l.fatal()
 	}
-
-	l.lock.Unlock()
 }
 
-func (l *Logger) hideSecrets(data []byte) []byte {
-	for _, h := range l.secrets {
-		data = bytes.ReplaceAll(data, h, secretReplacement)
+// skips reports whether this logger drops messages at level lv, DEBUG without Debug or TRACE without Trace.
+func (l *Logger) skips(lv string) bool {
+	return (lv == "DEBUG" && !l.dbg) || (lv == "TRACE" && !l.trace)
+}
+
+// hideSecrets replaces this logger's secrets and the package-level ones it hides in s.
+// A nil logger, as a type embedding *Logger may hold, hides nothing.
+func (l *Logger) hideSecrets(s string) string {
+	if l == nil {
+		return s
 	}
-	return data
+	own, shared := l.secrets.list(), l.shared.list()
+	if len(own)+len(shared) == 0 {
+		return s
+	}
+	return string(own.hide([]byte(s), shared))
+}
+
+// AddSecrets adds values to hide in this logger's output. Safe to call while other goroutines log.
+// Empty and whitespace-only values are ignored.
+func (l *Logger) AddSecrets(vals ...string) {
+	l.secrets.add(vals...)
+}
+
+// RemoveSecrets stops hiding values in this logger's output, the ones set by Secret option too.
+// Package-level secrets are not affected.
+func (l *Logger) RemoveSecrets(vals ...string) {
+	l.secrets.remove(vals...)
 }
 
 type callerInfo struct {
@@ -272,7 +317,7 @@ type callerInfo struct {
 	Pkg      string
 }
 
-// calldepth 0 identifying the caller of reportCaller()
+// calldepth 0 identifies the caller of the method that called logf, such as Logf
 func (l *Logger) reportCaller(calldepth int) (res callerInfo) {
 
 	// caller gets file, line number abd function name via runtime.Callers
@@ -298,9 +343,19 @@ func (l *Logger) reportCaller(calldepth int) (res callerInfo) {
 		return frame.File, frame.Line, frame.Function
 	}
 
-	// add 5 to adjust stack level because it was called from 3 nested functions added by lgr, i.e. caller,
-	// reportCaller and logf, plus 2 frames by runtime
-	filePath, line, funcName := caller(calldepth + 2 + 3)
+	// add 5 to adjust stack level because it was called from 4 nested functions of lgr, i.e. caller, reportCaller,
+	// logf and Logf, plus the frame of runtime.Callers
+	return l.newCallerInfo(caller(calldepth + 2 + 3))
+}
+
+// callerFromPC reports the caller at the program counter pc, as slog.Record.PC holds it
+func (l *Logger) callerFromPC(pc uintptr) callerInfo {
+	frame, _ := runtime.CallersFrames([]uintptr{pc}).Next()
+	return l.newCallerInfo(frame.File, frame.Line, frame.Function)
+}
+
+// newCallerInfo makes callerInfo from the file path, line and full function name of a stack frame
+func (l *Logger) newCallerInfo(filePath string, line int, funcName string) (res callerInfo) {
 	if (filePath == "") || (line <= 0) || (funcName == "") {
 		return callerInfo{}
 	}
@@ -322,40 +377,35 @@ func (l *Logger) reportCaller(calldepth int) (res callerInfo) {
 
 // speed-optimized version of formatter, used with individual options only, i.e. without Format call
 func (l *Logger) formatWithOptions(elems layout) (res string) {
-
-	orElse := func(flag bool, fnTrue func() string, fnFalse func() string) string {
-		if flag {
-			return fnTrue()
-		}
-		return fnFalse()
+	timeFormat := "2006/01/02 15:04:05"
+	if l.msec {
+		timeFormat = "2006/01/02 15:04:05.000"
 	}
-	nothing := func() string { return "" }
+	dt := elems.DT.Format(timeFormat)
+	if l.mapper.TimeFunc != nil {
+		dt = l.mapper.TimeFunc(dt)
+	}
+
+	level, levelFunc := elems.Level, l.levelMapper(elems.Level)
+	if l.levelBraces {
+		level = "[" + level + "]"
+	}
+	if levelFunc != nil {
+		level = levelFunc(level)
+	}
 
 	parts := make([]string, 0, 4)
-
-	parts = append(
-		parts,
-		l.mapper.TimeFunc(orElse(l.msec,
-			func() string { return elems.DT.Format("2006/01/02 15:04:05.000") },
-			func() string { return elems.DT.Format("2006/01/02 15:04:05") },
-		)),
-		l.levelMapper(elems.Level)(orElse(l.levelBraces,
-			func() string { return `[` + elems.Level + `]` },
-			func() string { return elems.Level },
-		)),
-	)
-
+	parts = append(parts, dt, level)
 	if l.callerFile || l.callerFunc || l.callerPkg {
 		var callerParts []string
-		v := orElse(l.callerFile, func() string { return elems.CallerFile + ":" + strconv.Itoa(elems.CallerLine) }, nothing)
-		if v != "" {
-			callerParts = append(callerParts, v)
+		if l.callerFile {
+			callerParts = append(callerParts, elems.CallerFile+":"+strconv.Itoa(elems.CallerLine))
 		}
-		if v := orElse(l.callerFunc, func() string { return elems.CallerFunc }, nothing); v != "" {
-			callerParts = append(callerParts, v)
+		if l.callerFunc && elems.CallerFunc != "" {
+			callerParts = append(callerParts, elems.CallerFunc)
 		}
-		if v := orElse(l.callerPkg, func() string { return elems.CallerPkg }, nothing); v != "" {
-			callerParts = append(callerParts, v)
+		if l.callerPkg && elems.CallerPkg != "" {
+			callerParts = append(callerParts, elems.CallerPkg)
 		}
 
 		caller := "{" + strings.Join(callerParts, " ") + "}"
@@ -367,10 +417,13 @@ func (l *Logger) formatWithOptions(elems layout) (res string) {
 
 	msg := elems.Message
 	if l.mapper.MessageFunc != nil {
-		msg = l.mapper.MessageFunc(elems.Message)
+		msg = l.mapper.MessageFunc(msg)
+	}
+	if levelFunc != nil {
+		msg = levelFunc(msg)
 	}
 
-	parts = append(parts, l.levelMapper(elems.Level)(msg))
+	parts = append(parts, msg)
 	return strings.Join(parts, " ")
 }
 
@@ -384,58 +437,42 @@ func (l *Logger) formatLevel(lv string) string {
 	return lv + spaces
 }
 
-// extractLevel parses messages with optional level prefix and returns level and the message with stripped level
-func (l *Logger) extractLevel(line string) (level, msg string) {
+// extractLevel parses a message with an optional level prefix and returns the level and the message without it.
+// A bare level counts only when followed by whitespace (space, tab, CR or LF), a colon or the end of the line,
+// so "WARNING" is not WARN; a bracketed level may be followed by anything. A line without a recognized prefix is INFO,
+// with found false. The message is the rest of the line as it is, separator included; callers decide how to trim it.
+func extractLevel(line string) (level, msg string, found bool) {
 	for _, lv := range levels {
-		if strings.HasPrefix(line, lv) {
-			return lv, strings.TrimSpace(line[len(lv):])
+		if rest, ok := strings.CutPrefix(line, "["+lv+"]"); ok {
+			return lv, rest, true
 		}
-		if strings.HasPrefix(line, "["+lv+"]") {
-			return lv, strings.TrimSpace(line[len("["+lv+"]"):])
+		if rest, ok := strings.CutPrefix(line, lv); ok && (rest == "" || strings.IndexByte(" \t\r\n:", rest[0]) >= 0) {
+			return lv, rest, true
 		}
 	}
-	return "INFO", line
+	return "INFO", line, false
 }
 
+// levelMapper returns the mapper function set for the level, nil if there is none
 func (l *Logger) levelMapper(level string) mapFunc {
-
-	nop := func(s string) string {
-		return s
-	}
-
 	switch level {
 	case "TRACE", "DEBUG":
-		if l.mapper.DebugFunc == nil {
-			return nop
-		}
 		return l.mapper.DebugFunc
 	case "INFO ":
-		if l.mapper.InfoFunc == nil {
-			return nop
-		}
 		return l.mapper.InfoFunc
 	case "WARN ":
-		if l.mapper.WarnFunc == nil {
-			return nop
-		}
 		return l.mapper.WarnFunc
 	case "ERROR", "PANIC", "FATAL":
-		if l.mapper.ErrorFunc == nil {
-			return nop
-		}
 		return l.mapper.ErrorFunc
 	}
-	return func(s string) string { return s }
+	return nil
 }
 
-// getDump reads runtime stack and returns as a string
+// getDump returns the stacks of all goroutines, up to 5MB
 func getDump() []byte {
 	maxSize := 5 * 1024 * 1024
 	stacktrace := make([]byte, maxSize)
-	length := runtime.Stack(stacktrace, true)
-	if length > maxSize {
-		length = maxSize
-	}
+	length := min(runtime.Stack(stacktrace, true), maxSize)
 	return stacktrace[:length]
 }
 
@@ -454,5 +491,16 @@ func isStreamsSame(s1, s2 io.Writer) bool {
 		}
 		return os.SameFile(outStat, errStat)
 	}
+	return sameWriter(s1, s2)
+}
+
+// sameWriter compares two writers. Comparing two values of the same type that can't be compared, a writer made
+// of a func for one, panics, so such writers are treated as distinct streams.
+func sameWriter(s1, s2 io.Writer) (same bool) {
+	defer func() {
+		if recover() != nil {
+			same = false
+		}
+	}()
 	return s1 == s2
 }
