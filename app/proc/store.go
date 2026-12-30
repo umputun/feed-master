@@ -73,7 +73,7 @@ func (b BoltDB) Save(fmFeed string, item feed.Item, keep int) (bool, error) {
 	})
 
 	if err != nil {
-		return created, fmt.Errorf("update db: %w", err)
+		return false, fmt.Errorf("update db: %w", err)
 	}
 	return created, nil
 }

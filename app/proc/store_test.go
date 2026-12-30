@@ -5,10 +5,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -178,6 +180,22 @@ func TestSaveSameSecondInFullFeed(t *testing.T) {
 	for guid, count := range created {
 		assert.Equal(t, 1, count, "guid %s", guid)
 	}
+}
+
+func TestSaveFailedCommit(t *testing.T) {
+	// regression: an item rolled back by a failed commit was reported as created and posted
+	db, err := bolt.Open(filepath.Join(t.TempDir(), "test.bdb"), 0o600, &bolt.Options{Timeout: time.Second, MaxSize: 1 << 16})
+	require.NoError(t, err)
+	defer db.Close()
+	bdb := &BoltDB{DB: db}
+
+	item := feed.Item{GUID: "1", PubDate: pubDate, Link: strings.Repeat("a", 1<<20)}
+	created, err := bdb.Save("radio-t", item, 100)
+	require.ErrorIs(t, err, bolterrors.ErrMaxSizeReached)
+	assert.False(t, created)
+
+	_, err = bdb.Load("radio-t", 100, false)
+	require.EqualError(t, err, "view db: no bucket for radio-t")
 }
 
 func TestLoadIfNotBucket(t *testing.T) {
