@@ -141,6 +141,61 @@ func TestService_Do(t *testing.T) {
 	t.Run("polls again on each tick", func(t *testing.T) { run(t, time.Millisecond*10, 3) })
 }
 
+func TestService_DoFailedSave(t *testing.T) {
+	// regression: one failed save ended the service, and no channel was checked until a restart
+	db, err := bolt.Open(filepath.Join(t.TempDir(), "test.db"), 0o600, &bolt.Options{Timeout: 5 * time.Second})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	boltStore := &store.BoltDB{DB: db}
+
+	var saves atomic.Int32
+	storeSvc := &mocks.StoreServiceMock{
+		SaveFunc: func(entry ytfeed.Entry) (bool, error) {
+			if saves.Add(1) <= 2 {
+				return false, errors.New("no space left on device")
+			}
+			return boltStore.Save(entry)
+		},
+		LoadFunc:           boltStore.Load,
+		ExistFunc:          boltStore.Exist,
+		RemoveOldFunc:      boltStore.RemoveOld,
+		SetProcessedFunc:   boltStore.SetProcessed,
+		CheckProcessedFunc: boltStore.CheckProcessed,
+		CountProcessedFunc: boltStore.CountProcessed,
+		SetFirstSeenFunc:   boltStore.SetFirstSeen,
+		CheckFirstSeenFunc: boltStore.CheckFirstSeen,
+	}
+	svc := Service{
+		Feeds: []FeedInfo{{ID: "channel1", Name: "name1", Type: ytfeed.FTChannel}},
+		Downloader: &mocks.DownloaderServiceMock{
+			GetFunc: func(_ context.Context, _ string, fname string) (string, error) { return fname, nil },
+		},
+		ChannelService: &mocks.ChannelServiceMock{
+			GetFunc: func(_ context.Context, chanID string, _ ytfeed.Type) ([]ytfeed.Entry, error) {
+				return []ytfeed.Entry{{ChannelID: chanID, VideoID: "vid1", Title: "title1", Published: time.Now()}}, nil
+			},
+		},
+		Store:           storeSvc,
+		CheckDuration:   time.Millisecond * 10,
+		KeepPerChannel:  10,
+		DurationService: &mocks.DurationServiceMock{FileFunc: func(string) int { return 0 }},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	res := make(chan error, 1)
+	done := make(chan struct{})
+	go func() { defer close(done); res <- svc.Do(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	require.Eventually(t, func() bool {
+		entries, loadErr := boltStore.Load("channel1", 10)
+		return loadErr == nil && len(entries) == 1
+	}, time.Second*5, time.Millisecond*5, "entry should be saved once the store works again")
+	cancel()
+	<-done
+	require.ErrorIs(t, <-res, context.Canceled)
+}
+
 func TestService_procChannels(t *testing.T) {
 	tempDir := t.TempDir()
 	shortVideo := filepath.Join(tempDir, "122b672d10e77708b51c041f852615dc0eedf354.mp3")
