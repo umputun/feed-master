@@ -98,7 +98,8 @@ type DurationService interface {
 	File(fname string) int
 }
 
-// Do is a blocking function that downloads audio from youtube channels and updates metadata
+// Do is a blocking function that downloads audio from youtube channels and updates metadata until ctx is canceled.
+// failed checks are retried on the next tick.
 func (s *Service) Do(ctx context.Context) error {
 	log.Printf("[INFO] starting youtube service")
 	if s.YtDlpUpdOnStart && s.YtDlpUpdCommand != "" {
@@ -115,11 +116,14 @@ func (s *Service) Do(ctx context.Context) error {
 	tick := time.NewTicker(s.CheckDuration)
 	defer tick.Stop()
 
-	if err := s.procChannels(ctx); err != nil {
-		return fmt.Errorf("failed to process channels: %w", err)
-	}
-
 	for {
+		if err := s.procChannels(ctx); err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("failed to process channels: %w", err)
+			}
+			log.Printf("[ERROR] failed to process channels, retrying on the next tick: %v", err)
+		}
+
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("youtube service stopped: %w", ctx.Err())
@@ -128,9 +132,6 @@ func (s *Service) Do(ctx context.Context) error {
 				// update yt-dlp binary once in a while
 				lastYtDlpUpdate = time.Now()
 				s.execYtdlpUpdate(ctx, s.YtDlpUpdCommand)
-			}
-			if err := s.procChannels(ctx); err != nil {
-				return fmt.Errorf("failed to process channels: %w", err)
 			}
 		}
 	}
