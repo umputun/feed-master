@@ -1,6 +1,7 @@
 package store
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -202,6 +203,36 @@ func TestBoldDB_RemoveOld(t *testing.T) {
 	res, err := s.RemoveOld("chan1", 1)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"f2", "f1"}, res)
+}
+
+func TestBoltDB_RemoveOldFailedCommit(t *testing.T) {
+	// regression: files of entries kept by a failed commit were returned for deletion
+	dbFile := filepath.Join(t.TempDir(), "test.db")
+	db, err := bolt.Open(dbFile, 0o600, &bolt.Options{Timeout: 1 * time.Second})
+	require.NoError(t, err)
+	s := BoltDB{DB: db}
+	ts := time.Date(2022, time.March, 21, 16, 45, 22, 0, time.UTC)
+	for i, id := range []string{"vid1", "vid2", "vid3"} {
+		_, err = s.Save(feed.Entry{ChannelID: "chan1", VideoID: id, File: id + ".mp3", Published: ts.Add(time.Duration(i) * time.Hour)})
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Close())
+
+	readOnlyFile := func(name string, _ int, perm os.FileMode) (*os.File, error) {
+		return os.OpenFile(name, os.O_RDONLY, perm) //nolint:gosec // test file path is safe
+	}
+	db, err = bolt.Open(dbFile, 0o600, &bolt.Options{Timeout: 1 * time.Second, OpenFile: readOnlyFile})
+	require.NoError(t, err)
+	defer db.Close()
+	s = BoltDB{DB: db}
+
+	files, err := s.RemoveOld("chan1", 1)
+	require.ErrorContains(t, err, "update store")
+	assert.Empty(t, files)
+
+	res, err := s.Load("chan1", 10)
+	require.NoError(t, err)
+	assert.Len(t, res, 3)
 }
 
 func TestBoltDB_SetProcessed(t *testing.T) {
