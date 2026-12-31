@@ -444,6 +444,21 @@ func TestService_procChannelsIsAllowedFilter(t *testing.T) {
 	assert.Equal(t, filepath.Join(tempDir, "648f79b3a05ececb8a37600aa0aee332f0374e01.mp3"), duration.FileCalls()[2].Fname)
 }
 
+func TestService_removeOldFailed(t *testing.T) {
+	// regression: audio was deleted even when the store kept its records
+	file := filepath.Join(t.TempDir(), "old.mp3")
+	require.NoError(t, os.WriteFile(file, []byte("audio"), 0o600))
+	svc := Service{
+		Store: &mocks.StoreServiceMock{
+			RemoveOldFunc: func(string, int) ([]string, error) { return []string{file}, errors.New("no space left on device") },
+		},
+		KeepPerChannel: 10,
+	}
+
+	assert.Equal(t, 0, svc.removeOld(FeedInfo{ID: "channel1", Name: "name1"}))
+	assert.FileExists(t, file)
+}
+
 func TestService_RSSFeed(t *testing.T) {
 	storeSvc := &mocks.StoreServiceMock{
 		LoadFunc: func(string, int) ([]ytfeed.Entry, error) {

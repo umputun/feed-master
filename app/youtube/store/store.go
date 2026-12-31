@@ -151,7 +151,6 @@ func (s *BoltDB) Last() (feed.Entry, error) {
 
 // RemoveOld removes old entries from bolt and returns the list of removed entry.File
 // the caller should delete the files
-// important: this method returns the list of removed keys even if there was an error
 func (s *BoltDB) RemoveOld(channelID string, keep int) ([]string, error) {
 	deleted := 0
 	var res []string
@@ -184,7 +183,7 @@ func (s *BoltDB) RemoveOld(channelID string, keep int) ([]string, error) {
 	})
 
 	if err != nil {
-		return res, fmt.Errorf("update store: %w", err)
+		return nil, fmt.Errorf("update store: %w", err)
 	}
 	return res, nil
 }

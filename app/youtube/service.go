@@ -531,8 +531,9 @@ func (s *Service) removeOld(fi FeedInfo) int {
 	removed := 0
 	keep := s.keep(fi)
 	files, err := s.Store.RemoveOld(fi.ID, keep+1)
-	if err != nil { // even with error we get a list of files to remove
-		log.Printf("[WARN] failed to remove some old meta data for %s, %v", fi.ID, err)
+	if err != nil {
+		log.Printf("[WARN] failed to remove old meta data for %s, %v", fi.ID, err)
+		return 0
 	}
 
 	for _, f := range files {
